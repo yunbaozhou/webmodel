@@ -15,9 +15,22 @@ except ImportError:  # pragma: no cover
     ZoneInfo = None
 
 
+_tz_warned: set = set()
+
+
 def _tz():
+    """WM_TZ as a time zone, or None for the machine's local time. Windows has no time zone database of its own:
+    there the `tzdata` package provides it (a dependency on Windows). An unknown name falls back to local time."""
     name = os.environ.get("WM_TZ")
-    return ZoneInfo(name) if name and ZoneInfo else None
+    if not (name and ZoneInfo):
+        return None
+    try:
+        return ZoneInfo(name)
+    except Exception:
+        if name not in _tz_warned:
+            _tz_warned.add(name)
+            warn(f"WM_TZ={name}: unknown time zone (on Windows: pip install tzdata); schedules use the machine's local time")
+        return None
 
 
 def _field(spec: str, lo: int, hi: int) -> set[int]:

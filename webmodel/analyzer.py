@@ -19,6 +19,7 @@ import datetime as _dt
 import time as _time
 import os
 import re
+import sys
 from collections import Counter
 from pathlib import Path
 from typing import Any
@@ -52,13 +53,33 @@ _FRAME_CSS_JS = """(el) => {
 }"""
 
 
-def chrome_path() -> str | None:
-    if os.environ.get("WM_USE_BUNDLED"):
+def browser_candidates(env=None, platform: str | None = None) -> list[str]:
+    """Installed Chromium-family browsers to try, best first. WM_CHROME (a full path) always wins.
+    Windows: Google Chrome, then Microsoft Edge (part of Windows 10/11, so nothing has to be downloaded)."""
+    env = os.environ if env is None else env
+    platform = sys.platform if platform is None else platform
+    out = [env.get("WM_CHROME")]
+    if platform == "win32":
+        import ntpath
+        for var in ("PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA"):
+            if env.get(var):
+                out.append(ntpath.join(env[var], "Google", "Chrome", "Application", "chrome.exe"))
+        for var in ("PROGRAMFILES(X86)", "PROGRAMFILES"):
+            if env.get(var):
+                out.append(ntpath.join(env[var], "Microsoft", "Edge", "Application", "msedge.exe"))
+    else:
+        out += ["/usr/bin/google-chrome", "/usr/bin/chromium", "/usr/bin/chromium-browser",
+                "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+                "/Applications/Chromium.app/Contents/MacOS/Chromium"]
+    return [p for p in out if p]
+
+
+def chrome_path(env=None) -> str | None:
+    env = os.environ if env is None else env
+    if env.get("WM_USE_BUNDLED"):
         return None
-    for p in (os.environ.get("WM_CHROME"), "/usr/bin/google-chrome", "/usr/bin/chromium", "/usr/bin/chromium-browser",
-              "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-              "/Applications/Chromium.app/Contents/MacOS/Chromium"):
-        if p and os.path.exists(p):
+    for p in browser_candidates(env):
+        if os.path.exists(p):
             return p
     return None
 
