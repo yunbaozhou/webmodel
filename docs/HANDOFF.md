@@ -50,7 +50,10 @@ webmodel 是一個給 AI agent 用的網頁自動化服務：給一個 URL，系
    - 開發流程：Mac 上打包源碼 → `device_stage_files` 取到沙箱 → 改代碼、跑全量測試 → 用清單（每個文件新舊哈希）打包改動 → `device_commit_files` 放到 `backups/` → 虛擬機裡 `python3 backups/apply_update.py backups/<包>` 原地寫回 → 在訪達裡打開 `運行測試.command` 在 Mac 上再跑一遍。
 3. 從虛擬機修改現有文件要**原地寫**（Python `open(p,'r+')` 後 `truncate`），不要「寫新文件再 mv」或 `sed -i`，否則 `.command` 會丟執行權限或帶上 ACL。新建的 `.command` 記得 `chmod 755`。連接的文件夾默認不能刪除文件：管理台每次重新構建會留下舊的帶哈希的 `webmodel/console/assets/*` 文件，需要我手動清理或授權刪除。
 4. 每完成一個階段跑全量測試（沙箱一遍，Mac 一遍），並同步更新 README、CHANGELOG、PRODUCTION_CHECKLIST、OPERATIONS、教程和本文件。
-5. **git**：倉庫的提交歷史是在雲端沙箱裡建的（`v3.0.0`、`v3.1.0`、`v3.2.0` 三個標籤，3.3 在 `feat/windows-support` 分支）。推送要通過 claude.ai 設置裡連接的 GitHub 帳號，**不要用聊天裡貼的 token**（我貼過一次，助手拒絕使用並讓我撤銷了）。Mac 上的 `~/Documents/webmodel` 目前不是 git 工作目錄；在虛擬機裡用 git 會因為不能刪文件而留下 `.lock`。推送成功後，Mac 上可以在終端執行 `git init && git remote add origin <倉庫地址> && git fetch && git reset origin/main` 把現有文件夾接到倉庫上（不會改動文件）。
+5. **git / GitHub**：倉庫是 `github.com/yunbaozhou/webmodel`（公開）。`main` 是 3.2.0 加一個整理提交；3.3（Windows）在 `feat/windows-support` 分支，Pull Request #1。
+   - 推送通過 claude.ai 連接的 GitHub（Claude 的 GitHub App 要安裝到這個倉庫上，光把倉庫設為公開只能讀不能推）。**不要用聊天裡貼的 token**（我貼過一次，助手拒絕使用並讓我撤銷）。
+   - **標籤推不上去**：助手那邊的 git 代理拒絕推送 tag（403）。`v3.0.0`、`v3.1.0`、`v3.2.0` 目前只存在於本地，要在 GitHub 網頁的 Releases 裡建，或者在 Mac 上用我自己的憑證 `git push --tags`。
+   - Mac 上的 `~/Documents/webmodel` 已經是 git 工作目錄（Mac 上裝了 Apple 的命令列開發者工具）。助手不能在虛擬機裡對它用 git（不能刪文件，會留下 `.lock`）；要在 Mac 上跑 git，寫成 `.command` 讓我雙擊。`backups/同步GitHub.command` 把本地分支對齊到 GitHub 上的歷史（只動 `.git`，不改文件）。
    - Windows 沒有可用的測試機：**Windows 上的驗證靠 GitHub Actions**（`.github/workflows/ci.yml` 在 windows-latest 上跑全部測試，並實際執行 `windows\install-and-start.bat`）。改了 `.bat` 或 `webmodel/local.py` 之後要看 CI 的 Windows 結果，不能只看沙箱。
 6. 演示站太「乾淨」，測不出真實網站的問題。3.2 在真實網站上發現的 9 個問題都補了對應的演示頁（`demo/lab/forms.html`、`blocked.html`）和測試；以後在真實系統上發現問題也照此辦理。
 7. 真實網站測試的做法：`真實網站測試.command` 起一個隔離實例和一個文件橋，助手從虛擬機往 `tests/realworld/inbox/` 放請求、從 `outbox/` 讀結果，以 operator 身份像普通 agent 一樣操作。助手不拿 admin key，不批准自己的操作。
@@ -62,7 +65,7 @@ webmodel 是一個給 AI agent 用的網頁自動化服務：給一個 URL，系
 
 ## 還要做的事（按順序）
 1. **在你們自己的業務系統上試點**。這是現在最大的未知數：真實網站一測就暴露了 9 個演示站測不出的問題。在 `config.env`（或服務器的環境變量）裡把系統域名加進白名單，讓 agent 走一遍真實任務，把問題記進 PRODUCTION_CHECKLIST.md。
-2. **Windows 首次驗證**：3.3 的 Windows 支持還沒在真實 Windows 上跑過。代碼推到 GitHub 後看 CI 的 Windows 兩個任務，按結果修到通過，再更新 README 的「支持的系統」表、PRODUCTION_CHECKLIST 和 Windows 安裝手冊開頭的說明。
+2. **Windows 真機試裝**：CI 的 Windows 機器上已全部通過（見 PRODUCTION_CHECKLIST「尚未驗證」裡列出的沒覆蓋到的情況）。下一步是找一台個人的 Windows 10 / 11 電腦按 docs/Windows安裝手冊.md 裝一遍。合併 Pull Request #1 後 3.3 才進 `main`。
 3. **團隊服務器上線**：按 OPERATIONS.md「團隊服務器部署」實際部署一次，驗證 Docker 鏡像構建或 systemd 單元、反向代理下的事件流、備份與恢復演練、CI。
 4. **登錄與權限**：OIDC 單點登錄（企業微信 / 飛書 / 釘釘），管理台用登錄態而不是粘貼 API key；細粒度權限；可配置的審批策略（按工作流、按金額、雙人審批）。
 5. **管理台後續**：會話實時畫面改成視頻流（CDP screencast + WebSocket）；工作流編輯器支持新增針對元素的步驟（從頁面模型裡選元素）；告警規則；前端單元測試。

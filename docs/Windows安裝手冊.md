@@ -2,10 +2,10 @@
 
 對應 webmodel 3.3 · 2026-12-10
 
-> **先讀這一段。** Windows 支持是 3.3 新增的。安裝腳本調用的啟動程序（讀配置、創建用戶、啟動、停止）在 macOS 和 Linux 上
-> 有自動化測試；**但整套流程還沒有在一台真實的 Windows 電腦上跑過**，`.bat` 腳本本身也還沒有被執行過。
-> 項目的 CI（`.github/workflows/ci.yml`）已經配置成在 Windows 上跑全部測試並實際執行安裝腳本，代碼推送到 GitHub 後
-> 才會有第一次結果。在那之前，請把第一次安裝當作試裝：按第 6 節跑一遍測試，把結果發給開發者。
+> **先讀這一段。** Windows 支持是 3.3 新增的。目前的驗證來自 GitHub Actions 的 Windows 機器（Windows Server 2025 + Google Chrome）：
+> 全部自動化測試通過，本手冊裡的 `install-and-start.bat`、`demo.bat`、`stop.bat` 也在上面實際執行通過。
+> **還沒有人在個人的 Windows 10 / 11 電腦上手動裝過**，所以只有 Edge 沒有 Chrome、沒有 Python、中文用戶名、殺毒軟件攔截
+> 這些情況還沒遇到過。第一次在你的電腦上安裝時，請按第 6 節跑一遍測試，有問題把結果發給開發者。
 
 適用於 Windows 10（1809 及以上）和 Windows 11，64 位。裝好之後的使用方法和 macOS 完全一樣，見
 [管理台使用手冊](管理台使用手冊.md)；agent 接入見項目根目錄的 AGENTS.md。
@@ -83,7 +83,7 @@ WM_ALLOWED_HOSTS="127.0.0.1:8765,localhost:8765,erp.mycorp.com"
 == finished with exit code 0 (0 = all passed). Full output: test-report.log
 ```
 
-如果不是，請把項目文件夾裡的 `test-report.log` 發給開發者。在這個平台有第一次完整通過的記錄之前，這一步不要省。
+如果不是，請把項目文件夾裡的 `test-report.log` 發給開發者。
 
 ## 7. 和 macOS / Linux 的差別
 

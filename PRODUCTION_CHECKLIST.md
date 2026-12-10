@@ -137,8 +137,10 @@ the-internet.herokuapp.com 多種控件、維基百科表格、element-plus.org 
 
 ## 尚未驗證（如實說明）
 
-- **Windows（3.3 新增的全部內容）：還沒有在任何 Windows 機器上運行過**，包括 `.bat` 腳本、`icacls` 權限、Edge 瀏覽器、進程的啟動和結束。
-  驗證方式是 GitHub Actions 的 windows-latest（已配置，代碼推送後才會第一次運行）。在它通過之前，不要對外說「支持 Windows」。
+- **Windows：只在 GitHub Actions 的機器上驗證過**（Windows Server 2025 + Google Chrome + Python 3.12，2026-12-10，Pull Request #1）：
+  全部測試通過（32 + 112 + 26 + 12）；`windows\install-and-start.bat` 從零安裝並啟動、第二次啟動保留 key、`keys.txt` 的訪問列表只剩當前賬號、
+  `demo.bat` 跑到審批、`stop.bat` 停掉服務，都實際執行通過。**沒有驗證的**：個人的 Windows 10 / 11 電腦上由人雙擊安裝；
+  沒有 Chrome 只有 Edge 的機器；沒有 Python、由腳本安裝 uv 的那條路徑；中文用戶名或帶空格的安裝路徑；殺毒軟件和 SmartScreen 的攔截。
 
 - **你們自己的業務系統**（組件庫、單點登錄、內網代理）：仍然是投產前最重要的一步。
 - 真實網站上的登錄、驗證碼接管、上傳下載、定時採集（需要帳號或會真的提交數據）。

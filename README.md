@@ -31,7 +31,7 @@ Agent 讀模型、批量下步驟，系統用 Playwright **確定性執行**：�
 | --- | --- | --- |
 | macOS | 雙擊 `安裝並啟動.command` | 全部測試（含 3.3）在真機上通過；做過真實網站測試 |
 | Linux | Docker 或 systemd（服務器）；桌面上用 `python -m webmodel local start` | 全部測試通過；Docker / systemd 的安裝步驟還沒在真實服務器上跑過 |
-| Windows 10 / 11 | 雙擊 `windows\install-and-start.bat` | 3.3 新增。還沒在真實 Windows 上跑過；CI 已配置為在 Windows 上跑全部測試 |
+| Windows 10 / 11 | 雙擊 `windows\install-and-start.bat` | 3.3 新增。GitHub Actions 的 Windows 機器（Windows Server 2025）上全部測試通過，安裝腳本也實際執行通過；還沒有人在個人的 Windows 10 / 11 電腦上手動裝過 |
 
 ```bash
 pip install -e .  &&  playwright install chromium

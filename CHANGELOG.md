@@ -23,8 +23,11 @@ Windows 支持，以及三個系統通用的啟動和測試入口。數據庫無
 - `list_files` 返回的下載路徑統一用 `/`（之前在 Windows 上會是 `\`，拼不成下載地址）。
 - 輸出被重定向到文件或管道時在 Windows 上統一用 UTF-8（之前按系統代碼頁，遇到個別字符會報錯）。
 
-**驗證情況（如實）**：Linux 和 macOS 上 32 項單元 + 112 項集成 + 26 項管理台 + 12 項本機安裝測試通過。Windows 上還沒有跑過，
+**驗證情況（如實）**：Linux 和 macOS 上 32 項單元 + 112 項集成 + 26 項管理台 + 12 項本機安裝測試通過。Windows 上由 GitHub Actions 驗證（Windows Server 2025 + Chrome）：
+同樣的全部測試通過，`windows\install-and-start.bat`、`demo.bat`、`stop.bat` 實際執行通過。還沒有人在個人的 Windows 10 / 11 電腦上手動裝過，
 見 PRODUCTION_CHECKLIST.md「尚未驗證」。
+
+**CI 首輪發現並修掉的兩個問題**：工作流文件在作業級 `env` 裡用了 `runner` 上下文（GitHub 直接拒絕整個文件）；`examples/quick_demo.py` 在沒有鍵盤輸入時（腳本或 CI 裡運行）等回車會報錯，現在停在審批這一步並正常退出。
 
 ## 3.2.0（2026-12-10）
 
