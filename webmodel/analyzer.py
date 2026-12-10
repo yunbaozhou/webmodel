@@ -144,9 +144,17 @@ async def _frame_chain(frame: Frame) -> list[str]:
     return chain
 
 
-async def extract_page(page: Page, max_elements: int = MAX_ELEMENTS) -> list[dict[str, Any]]:
-    """Extract + verify elements of every frame on the live page."""
-    result = []
+async def extract_page(page: Page, max_elements: int = MAX_ELEMENTS, known: set | dict | None = None,
+                       budget_s: float | None = None) -> list[dict[str, Any]]:
+    """Extract the elements of every frame on the live page and verify their locators.
+
+    Verification costs several browser round trips per element, which on a page with hundreds of links used to take
+    a minute for every step (seen on real sites). So: elements whose signature is already in `known` (the page
+    store's signature index) keep their stored locators and are not verified again - a stale one is caught when it is
+    used, by the normal repair path - and new elements are verified concurrently. With `budget_s`, verification
+    stops after that many seconds: form controls and buttons go first, what is left keeps only the css locators proven
+    inside the page and is marked `partial` so a later visit completes it."""
+    result, todo = [], []
     for fi, frame in enumerate(page.frames):
         try:
             data = await frame.evaluate(_JS, f"f{fi}_")
@@ -158,8 +166,34 @@ async def extract_page(page: Page, max_elements: int = MAX_ELEMENTS) -> list[dic
             continue
         for el in data["elements"][: max(0, max_elements - len(result))]:
             el["frame"] = chain
-            el["locators"] = await L.verify(frame, el)
+            el["locators"] = []
             result.append(el)
+            todo.append((frame, el))
+    if known:
+        sigs = signatures(result)
+        todo = [(f, el) for (f, el), sig in zip(todo, sigs) if repr(sig) not in known]
+    sem = asyncio.Semaphore(12)
+    deadline = (_time.monotonic() + budget_s) if budget_s else None
+
+    def rank(item):  # what an agent is most likely to act on first
+        el = item[1]
+        if el.get("tag") in ("input", "select", "textarea", "button") or el.get("role") in ("button", "combobox", "checkbox", "radio", "tab"):
+            return 0
+        return 1 if (el.get("box") or [0, 0])[1] < 1000 else 2
+
+    async def one(frame, el):
+        async with sem:
+            late = deadline is not None and _time.monotonic() > deadline
+            try:
+                el["locators"] = await L.verify(frame, el, quick=late)
+            except Exception:
+                el["locators"] = []
+            if late:
+                el["partial"] = True
+    if todo:
+        await asyncio.gather(*(one(f, el) for f, el in sorted(todo, key=rank)))
+    for el in result:
+        el.pop("fast", None)
     return result
 
 
@@ -219,10 +253,10 @@ def register(kb: dict[str, Any], live: list[dict[str, Any]], state_id: str = "S0
                 old["last_seen"] = int(_time.time())
             # refresh volatile fields, keep healed/promoted locator order if still valid
             for k in ("value", "checked", "text", "options", "disabled", "expanded", "box", "context", "dialog",
-                      "form_submit"):
+                      "form_submit", "partial"):
                 if k in el:
                     old[k] = el[k]
-                else:
+                elif k != "partial" or el.get("locators"):
                     old.pop(k, None)
             if el.get("locators") and not old.get("healed"):
                 known = [s for s in old.get("locators", []) if s in el["locators"]]

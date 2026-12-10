@@ -1,0 +1,280 @@
+"""End-to-end test of the admin console (/admin) in a real browser.
+
+Runs after tests/test_production.py against the same server (see tests/run_all.sh): it needs the workflows, runs and
+page models those tests leave behind, and creates what it needs on top (a pending approval, a run with screenshots).
+
+  WM_URL=http://127.0.0.1:18800 DEMO=http://127.0.0.1:18765 ADMIN_KEY=... OP_KEY=... VIEW_KEY=... python tests/test_console.py
+  SHOTS=/tmp/console-shots   also saves a screenshot of every screen
+"""
+import os
+import sys
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from playwright.sync_api import sync_playwright  # noqa: E402
+
+from webmodel.analyzer import chrome_path  # noqa: E402
+from webmodel.client import WebModel  # noqa: E402
+
+SRV = os.environ.get("WM_URL", "http://127.0.0.1:8800")
+DEMO = os.environ.get("DEMO", "http://127.0.0.1:8765")
+SHOTS = os.environ.get("SHOTS")
+admin = WebModel(SRV, os.environ["ADMIN_KEY"])
+op = WebModel(SRV, os.environ["OP_KEY"])
+results: list[tuple[str, bool]] = []
+errors: list[str] = []
+
+
+def check(label, cond, extra=""):
+    results.append((label, bool(cond)))
+    print(f"{'PASS' if cond else 'FAIL'}  {label}" + (f"   {str(extra)[:240]}" if extra and not cond else ""))
+    return cond
+
+
+def shot(page, name):
+    if SHOTS:
+        os.makedirs(SHOTS, exist_ok=True)
+        page.screenshot(path=os.path.join(SHOTS, name + ".png"))
+
+
+def sign_in(page, key, lang="zh-Hant", theme="dark"):
+    page.goto(SRV + "/admin")
+    page.evaluate("([l, t]) => { localStorage.setItem('wm.lang', l); localStorage.setItem('wm.theme', t); sessionStorage.clear(); }",
+                  [lang, theme])
+    page.goto(SRV + "/admin")
+    page.fill("input[type=password]", key)
+    page.click("button[type=submit]")
+    page.wait_for_selector(".shell")
+
+
+def go(page, path, wait=None):
+    page.evaluate("p => { location.hash = '#/' + p }", path)
+    if wait:
+        page.wait_for_selector(wait, timeout=10000)
+    page.wait_for_timeout(350)
+
+
+def seed():
+    """A pending approval on a live session, and a finished run with per-step screenshots."""
+    s = op.open_session(url=DEMO + "/lab/risk.html")
+    r = op.act(session_id=s["session_id"], steps=[{"action": "fill", "target": "退款金额", "value": "25"},
+                                                 {"action": "click", "target": "提交退款"}])
+    aid = r["approval"]["approval_id"]
+    if not any(w["name"] == "flight_prices" for w in op.list_workflows()):
+        f = op.open_session(url=DEMO + "/lab/flights.html")
+        time.sleep(0.6)
+        op.extract_data(session_id=f["session_id"], pages=3, next_target="下一页", save_as="jkt_lax")
+        op.save_workflow(name="flight_prices", session_id=f["session_id"])
+        op.close_session(session_id=f["session_id"])
+    run = op.run_workflow(name="flight_prices")
+    return s["session_id"], aid, run["run_id"]
+
+
+def main():
+    sid, aid, rid = seed()
+    with sync_playwright() as pw:
+        exe = chrome_path()
+        browser = pw.chromium.launch(headless=True, **({"executable_path": exe} if exe else {}))
+        ctx = browser.new_context(viewport={"width": 1440, "height": 900})
+        page = ctx.new_page()
+        page.on("pageerror", lambda e: errors.append(f"pageerror: {e}"))
+        page.on("console", lambda m: errors.append(f"console: {m.text}") if m.type == "error"
+                and "Failed to load resource" not in m.text else None)
+
+        # ---- sign in
+        page.goto(SRV + "/admin")
+        page.fill("input[type=password]", "wm_not-a-real-key")
+        page.click("button[type=submit]")
+        page.wait_for_timeout(600)
+        check("C1 a wrong key is refused with an explanation", page.locator(".signin").count() == 1
+              and page.locator(".signin p").nth(1).inner_text() != "")
+        shot(page, "00-signin")
+        sign_in(page, os.environ["ADMIN_KEY"])
+        csp = page.request.get(SRV + "/admin").headers.get("content-security-policy", "")
+        check("C2 console is served with a strict content security policy", "default-src 'self'" in csp and "frame-ancestors 'none'" in csp, csp)
+
+        # ---- overview
+        page.wait_for_selector(".stat .value")
+        check("C3 overview shows the pending approval count and the runs chart", page.locator(".stat .value").first.inner_text().strip().isdigit()
+              and int(page.locator(".stat .value").first.inner_text()) >= 1 and page.locator(".chart svg rect").count() > 5)
+        check("C4 pending approvals are counted in the navigation", page.locator(".nav .count").inner_text().strip().isdigit())
+        page.locator(".chart svg g").nth(8).hover()
+        shot(page, "01-overview")
+
+        # ---- approvals: see form values + screenshot, approve
+        go(page, "approvals", f"[data-approval='{aid}']")
+        card = page.locator(f"[data-approval='{aid}']")
+        card.locator(".shot-frame img").wait_for(timeout=10000)
+        check("C5 approval card shows what will be submitted and the screenshot", "退款金额 = 25" in card.inner_text()
+              and card.locator(".shot-frame img").count() == 1, card.inner_text()[:200])
+        shot(page, "02-approvals")
+        card.locator("input").fill("console e2e")
+        card.locator("button.primary").click()
+        page.wait_for_timeout(800)
+        a = next(x for x in admin.admin("search_approvals", status="decided", limit=50)["items"] if x["id"] == aid)
+        check("C6 approving in the console approves (with the note)", a["status"] == "approved" and a["note"] == "console e2e", a["status"])
+        r = op.act(session_id=sid, steps=[{"action": "click", "target": "提交退款", "expect": {"text": "已退款 ¥25"}}], approval_id=aid)
+        check("C7 the agent continues with the approval granted in the console", r["ok"], r["steps"])
+
+        # ---- runs: list, filter, timeline with screenshots, playback
+        go(page, "runs", "tbody tr")
+        page.select_option("select", "failed")
+        page.wait_for_timeout(500)
+        only_failed = all("失敗" in t for t in page.locator("tbody tr .badge").all_inner_texts())
+        page.select_option("select", "")
+        page.fill("input[aria-label]", "flight_prices")
+        page.keyboard.press("Enter")
+        page.wait_for_timeout(500)
+        check("C8 runs can be filtered by status and searched", only_failed and page.locator("tbody tr").count() >= 1
+              and "flight_prices" in page.locator("tbody tr").first.inner_text())
+        shot(page, "03-runs")
+        go(page, f"runs/{rid}", ".rail .step")
+        page.locator(".viewer .shot-frame img").wait_for(timeout=10000)
+        n_steps = page.locator(".rail .step").count()
+        page.locator(".rail .step").nth(1).click()
+        page.locator(".viewer .shot-frame img").wait_for(timeout=10000)
+        check("C9 run timeline lists every step with timing and a screenshot per step", n_steps >= 5
+              and page.locator(".rail .step .ms").count() >= 5 and "下一页" in page.locator(".rail").inner_text(), n_steps)
+        check("C10 step details show how the element was located", "role=button" in page.locator(".viewer").inner_text()
+              or "定位方式" in page.locator(".viewer").inner_text(), page.locator(".viewer").inner_text()[:200])
+        shot(page, "04-run-timeline")
+
+        # ---- sessions: live view and take-over click
+        go(page, f"sessions/{sid}", ".live img")
+        page.wait_for_timeout(600)
+        box = admin.get_element(page_id=op.observe(session_id=sid)["page_id"],
+                                element_id=next(l.split()[0] for l in op.observe(session_id=sid)["model"].splitlines() if "搜索" in l and "button" in l))["box"]
+        img = page.locator(".live img")
+        bb = img.bounding_box()
+        nat = img.evaluate("i => [i.naturalWidth, i.naturalHeight]")
+        img.click(position={"x": (box[0] + box[2] / 2) / nat[0] * bb["width"], "y": (box[1] + box[3] / 2) / nat[1] * bb["height"]})
+        page.wait_for_timeout(1200)
+        check("C11 clicking the live picture clicks the page (take-over)", "搜索：" in op.read_text(session_id=sid)["text"],
+              op.read_text(session_id=sid)["text"][-80:])
+        shot(page, "05-session-live")
+        op.close_session(session_id=sid)
+
+        # ---- workflows: list, editor saves a draft without touching the published version, version compare
+        go(page, "workflows", "tbody tr")
+        shot(page, "06-workflows")
+        before = op.get_workflow(name="orders")
+        go(page, "workflows/orders", ".wstep")
+        page.locator(".wstep-head").first.click()
+        shot(page, "07-workflow-editor")
+        desc = page.locator("label.field input").first
+        desc.fill("每日訂單導出（控制台編輯）")
+        page.locator(".wstep-body input").nth(0).wait_for()
+        page.get_by_role("button", name="保存為新草稿").click()
+        page.wait_for_timeout(900)
+        after = op.get_workflow(name="orders")
+        latest = op.get_workflow(name="orders", version=after["latest_version"])
+        check("C12 editor saves a new draft; the published version stays in force", after["version"] == before["version"]
+              and after["status"] == "published" and after["latest_version"] == before["latest_version"] + 1
+              and latest["description"] == "每日訂單導出（控制台編輯）" and len(latest["steps"]) == len(before["steps"])
+              and all(s.get("el") for s in latest["steps"] if s.get("element")), (after["version"], after["latest_version"]))
+        page.get_by_role("tab", name="版本與對比").click()
+        page.wait_for_selector(".diff-row, .muted")
+        page.wait_for_timeout(500)
+        check("C13 versions are listed and can be compared", page.locator("table tbody tr").count() >= 2
+              and page.locator("select").count() >= 2)
+        shot(page, "08-workflow-versions")
+        ok_forge = False
+        try:  # the editor API never takes element identity from the caller
+            admin.admin("update_workflow", name="orders", steps=[{"action": "click", "element": "e999", "page": "nope",
+                                                                  "el": {"name": "查看", "role": "link", "locators": [{"by": "text", "value": "删除"}]}}])
+        except Exception as e:  # noqa: BLE001
+            ok_forge = "not in the page store" in str(e)
+        check("C14 a forged element snapshot is rejected by update_workflow", ok_forge)
+
+        # ---- page models: picture with element boxes
+        pid = DEMO.split("://")[1] + "/shop/login.html"
+        go(page, "pages", "tbody tr")
+        go(page, "pages/" + pid.replace("/", "%2F"), ".el-row")
+        page.wait_for_selector(".overlay img", timeout=10000)
+        n_boxes = page.locator(".overlay .box").count()
+        page.locator(".el-row").nth(1).click()
+        check("C15 page model is drawn over the page picture", n_boxes >= 3 and page.locator(".box[aria-selected=true]").count() == 1, n_boxes)
+        shot(page, "09-page-model")
+
+        # ---- schedules, secrets, audit, users, system, data
+        go(page, "schedules", "tbody tr")
+        shot(page, "10-schedules")
+        go(page, "secrets", ".panel")
+        page.wait_for_timeout(400)
+        check("C16 secret values never reach the console", "S3cret-pa55!" not in page.content() and "{{secret:shop_pw}}" in page.content())
+        go(page, "audit", "tbody tr")
+        page.fill("input[aria-label]", "refund")
+        page.keyboard.press("Enter")
+        page.wait_for_timeout(500)
+        check("C17 audit log can be searched", page.locator("tbody tr").count() >= 1 and "refund" in page.locator("tbody").inner_text())
+        shot(page, "11-audit")
+        go(page, "users", "tbody tr")
+        page.fill("input[aria-label]", "e2e-agent")
+        page.locator("form button[type=submit]").click()
+        page.wait_for_selector("[data-issued-key]")
+        key = page.locator("[data-issued-key]").inner_text().strip()
+        check("C18 creating a user shows a working key once", key.startswith("wm_") and WebModel(SRV, key).list_workflows() is not None)
+        shot(page, "12-users")
+        page.locator(".modal .btn.primary").click()
+        go(page, "system", ".stat")
+        check("C19 system page shows the settings in effect", "WM_ALLOWED_HOSTS" in page.content() and DEMO.split("://")[1] in page.content())
+        shot(page, "13-system")
+        go(page, "data", ".panel")
+        page.wait_for_timeout(400)
+        page.get_by_role("button", name="預覽").first.click()
+        page.wait_for_selector(".drawer table")
+        check("C20 datasets can be previewed", page.locator(".drawer tbody tr").count() >= 5)
+        shot(page, "14-dataset")
+        page.keyboard.press("Escape")
+
+        # ---- live updates: a new approval shows up without reloading
+        go(page, "approvals", ".panel")
+        s2 = op.open_session(url=DEMO + "/lab/risk.html")
+        r2 = op.act(session_id=s2["session_id"], steps=[{"action": "click", "target": "提交退款"}])
+        try:
+            page.wait_for_selector(f"[data-approval='{r2['approval']['approval_id']}']", timeout=6000)
+            live = True
+        except Exception:  # noqa: BLE001
+            live = False
+        check("C21 a new approval appears live (server-sent events)", live)
+        op.close_session(session_id=s2["session_id"])
+
+        # ---- language, theme, narrow screens
+        page.locator("header .btn.icon").nth(1).click()
+        page.get_by_text("English").click()
+        go(page, "", ".stat")
+        check("C22 switching to English translates the interface", "Overview" in page.locator(".nav").inner_text()
+              and "Waiting for approval" in page.locator(".stat").first.inner_text(), page.locator(".nav").inner_text()[:120])
+        page.locator("header .btn.icon").nth(2).click()
+        check("C23 light theme can be switched on", page.evaluate("document.documentElement.dataset.theme") == "light")
+        shot(page, "15-overview-en-light")
+        go(page, f"runs/{rid}", ".rail .step")
+        shot(page, "16-run-light")
+        page.set_viewport_size({"width": 390, "height": 800})
+        go(page, "runs", "tbody tr")
+        overflow = page.evaluate("document.documentElement.scrollWidth - window.innerWidth")
+        check("C24 usable on a phone-width screen (no sideways scrolling, menu button)", overflow <= 2
+              and page.locator(".menu-btn").is_visible(), overflow)
+        shot(page, "17-mobile")
+        page.set_viewport_size({"width": 1440, "height": 900})
+
+        # ---- roles
+        p2 = ctx.new_page()
+        sign_in(p2, os.environ["VIEW_KEY"])
+        nav = p2.locator(".nav").inner_text()
+        go(p2, "approvals", ".panel")
+        p2.wait_for_timeout(500)
+        check("C25 a viewer sees no admin sections and cannot approve", "審計日誌" not in nav and "用戶" not in nav
+              and p2.locator("[data-approval] button.primary").count() == 0, nav.replace("\n", " "))
+        p2.close()
+        check("C26 no script errors on any screen", not errors, errors[:3])
+        browser.close()
+    failed = [l for l, ok in results if not ok]
+    print(f"\n{len(results) - len(failed)}/{len(results)} passed")
+    if failed:
+        print("FAILED:", *failed, sep="\n  ")
+    sys.exit(1 if failed else 0)
+
+
+if __name__ == "__main__":
+    main()

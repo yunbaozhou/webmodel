@@ -31,3 +31,5 @@ curl -sf "127.0.0.1:$PORT/health" >/dev/null || { echo "server did not start; se
 echo "== unit tests"; "$PY" -m pytest -q tests/unit
 echo "== production integration (server :$PORT, demo :$DEMO_PORT, logs $LOG_DIR)"
 WM_URL="http://127.0.0.1:$PORT" DEMO="http://127.0.0.1:$DEMO_PORT" AUX_PORT="$AUX_PORT" PYTHON="$PY" "$PY" tests/test_production.py
+echo "== admin console in a real browser"
+WM_URL="http://127.0.0.1:$PORT" DEMO="http://127.0.0.1:$DEMO_PORT" "$PY" tests/test_console.py

@@ -1,4 +1,4 @@
-# webmodel 3.1：給 AI Agent 用的生產級網頁操作服務
+# webmodel 3.2：給 AI Agent 用的生產級網頁操作服務
 
 把網頁變成**結構化模型**（元素 id、角色、名稱、選項、所在行、隱藏的彈窗和下拉），
 Agent 讀模型、批量下步驟，系統用 Playwright **確定性執行**：不靠截圖，也不用每一步問模型。
@@ -19,7 +19,10 @@ Agent 讀模型、批量下步驟，系統用 Playwright **確定性執行**：�
 
 ## 快速開始
 
-**本機（macOS）部署與使用的分步教程：見 [docs/本機部署與使用教程.md](docs/本機部署與使用教程.md)。**
+**手冊**
+- 本機（macOS）安裝與使用：[docs/本機部署與使用教程.md](docs/本機部署與使用教程.md)
+- 管理台（網頁後台）怎麼用：[docs/管理台使用手冊.md](docs/管理台使用手冊.md)
+- 團隊服務器安裝：[docs/服務器安裝手冊.md](docs/服務器安裝手冊.md)（尚未在真實服務器上實測）
 
 ```bash
 pip install -e .  &&  playwright install chromium
@@ -27,7 +30,7 @@ export WM_DATA=./wm_data
 webmodel user add admin --role admin            # 管理員 key（審批、發布）
 webmodel user add my-agent --role operator      # 給 agent 用的 key
 WM_ALLOWED_HOSTS=erp.mycorp.com webmodel serve  # http://127.0.0.1:8800  /admin  /docs  /mcp
-bash tests/run_all.sh                           # 全量測試：26 項單元 + 103 項集成
+bash tests/run_all.sh                           # 全量測試：28 項單元 + 112 項集成 + 26 項管理台瀏覽器測試
 ```
 Docker：`docker compose run --rm webmodel webmodel user add admin --role admin && docker compose up -d`
 
@@ -71,7 +74,15 @@ confirm 對話框默認取消；密碼自動參數化 + 加密密鑰庫 + 全鏈
 
 **運維**：後台運行 + 並發池（可真正取消）；需要審批或人工時暫停，之後可繼續；重啟後自動結清中斷的運行；
 cron 定時（錯過不補跑、同一任務不重疊）；改版監控；webhook；Prometheus 指標；JSON 日誌；
-數據保留策略（審計日誌單獨保留更久）；數據庫自動遷移；管理台。
+數據保留策略（審計日誌單獨保留更久）；數據庫自動遷移；在線備份（`webmodel backup`）；`deploy/` 裡有 systemd、
+反向代理和備份腳本。
+
+**管理台**（`/admin`）：總覽、審批（截圖 + 將提交的表單內容）、運行時間軸（逐步截圖、耗時、定位方式，可回放）、
+會話實時畫面與接管、工作流編輯器與版本對比、頁面模型（截圖上疊加元素框）、數據集、定時、密鑰、審計搜索、用戶、系統。
+深色 / 淺色，繁體 / 簡體 / 英文，實時更新。
+
+**真實網站**：網站拒絕自動化訪問（反爬網關、HTTP 錯誤）時會明確告訴 agent，不會嘗試繞過。
+在公開測試站和文檔站上的實測記錄見 [tests/realworld/REPORT.md](tests/realworld/REPORT.md)。
 
 ## 目錄
 
@@ -86,10 +97,14 @@ webmodel/
   egress.py      出口代理：瀏覽器的每個連接都過同一套網絡策略（重定向、WebSocket 也攔得住）
   db.py          SQLite 存儲（版本、運行、審批、審計、定時、密鑰、站點）
   scheduler.py   cron 定時與監控         obs.py   日誌 / 指標 / webhook
-  admin.html     管理台                  client.py  Python SDK
+  console/       管理台（構建產物）       admin.html  舊版管理台（/admin/classic）
+  client.py      Python SDK
   locators.py kb.py planner.py llm.py codegen.py runner.py cli.py
-demo/            演示站：shop（登錄→列表→詳情→退款彈窗）、lab（組件、驗證碼、注入、風險、航班列表、查詢參數路由）
-tests/           unit/（26 項）、test_production.py（103 項）、run_all.sh（獨立端口和臨時數據，不影響正在運行的服務）
+console/         管理台源碼（React + TypeScript + Vite）；`npm run build` 輸出到 webmodel/console/（已提交，部署不需要 Node）
+deploy/          systemd 單元、環境變量示例、Caddy 配置、每日備份腳本
+demo/            演示站：shop（登錄→列表→詳情→退款彈窗）、lab（組件、驗證碼、注入、風險、航班列表、查詢參數路由、真實網站裡見到的表單寫法）
+tests/           unit/（28 項）、test_production.py（112 項）、test_console.py（26 項，真瀏覽器點管理台）、run_all.sh
+                 realworld/（真實網站測試橋和記錄）
 config.env       本機配置（允許訪問的網站、子資源策略、時區），啟動腳本會讀取
 CHANGELOG.md     版本變更記錄
 examples/        function_calling_agent.py（OpenAI 兼容）、claude_agent.py

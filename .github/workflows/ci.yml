@@ -1,0 +1,20 @@
+name: ci
+on: [push, pull_request]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - uses: actions/setup-node@v4
+        with: { node-version: "22", cache: npm, cache-dependency-path: console/package-lock.json }
+      - name: console builds from source and matches the committed build
+        run: |
+          cd console && npm ci && npm run build
+          git diff --exit-code -- ../webmodel/console || (echo "webmodel/console is stale: run npm run build in console/ and commit" && exit 1)
+      - run: pip install -e ".[test]" && playwright install --with-deps chromium
+      - name: unit + integration + console tests
+        env: { WM_USE_BUNDLED: "1" }
+        run: bash tests/run_all.sh

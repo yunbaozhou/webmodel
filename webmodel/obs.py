@@ -90,10 +90,34 @@ class Notifier:
     def __init__(self):
         self.url = settings().webhook_url
         self.sent: list[dict] = []  # last events, for the admin UI
+        self.subs: dict[int, tuple[str, asyncio.Queue]] = {}   # console connections (server-sent events)
+        self._n = 0
+
+    def subscribe(self, tenant: str) -> tuple[int, asyncio.Queue]:
+        self._n += 1
+        q: asyncio.Queue = asyncio.Queue(maxsize=200)
+        self.subs[self._n] = (tenant, q)
+        return self._n, q
+
+    def unsubscribe(self, sid: int):
+        self.subs.pop(sid, None)
+
+    def emit(self, kind: str, tenant: str, **payload):
+        """Tell connected consoles that something changed (ids only; they re-fetch what they show). No webhook."""
+        msg = {"event": kind, "ts": time.time(), **payload}
+        for t, q in list(self.subs.values()):
+            if t == tenant:
+                try:
+                    q.put_nowait(msg)
+                except asyncio.QueueFull:
+                    pass
 
     def notify(self, event: str, **payload):
         msg = {"event": event, "ts": time.time(), **payload}
         self.sent = (self.sent + [msg])[-100:]
+        if payload.get("tenant"):
+            self.emit(event, payload["tenant"], **{k: v for k, v in payload.items()
+                                                   if k not in ("tenant", "screenshot") and isinstance(v, (str, int, float))})
         log(f"event {event}", **{k: v for k, v in payload.items() if k in ("tenant", "run_id", "approval_id", "page_id", "session_id")})
         if not self.url:
             return

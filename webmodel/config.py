@@ -48,6 +48,7 @@ class Settings:
     step_timeout_ms: int = field(default_factory=lambda: _i("WM_STEP_TIMEOUT_MS", 8000))
     max_steps_per_call: int = field(default_factory=lambda: _i("WM_MAX_STEPS_PER_CALL", 60))
     max_elements: int = field(default_factory=lambda: _i("WM_MAX_ELEMENTS", 400))
+    verify_budget_s: int = field(default_factory=lambda: _i("WM_VERIFY_BUDGET_S", 6))  # locator verification per model
 
     # safety
     approval_mode: str = field(default_factory=lambda: os.environ.get("WM_APPROVAL_MODE", "risky"))  # off|risky|writes
@@ -64,6 +65,7 @@ class Settings:
     retention_days: int = field(default_factory=lambda: _i("WM_RETENTION_DAYS", 14))
     audit_retention_days: int = field(default_factory=lambda: _i("WM_AUDIT_RETENTION_DAYS", 180))
     misfire_grace_s: int = field(default_factory=lambda: _i("WM_MISFIRE_GRACE", 300))
+    step_shots: str = field(default_factory=lambda: os.environ.get("WM_STEP_SHOTS", "runs").lower())  # off|runs|all
     net_capture: bool = field(default_factory=lambda: _b("WM_NET_CAPTURE", True))     # keep recent JSON API responses per session
     net_capture_kb: int = field(default_factory=lambda: _i("WM_NET_CAPTURE_KB", 512))  # max size of one captured body
     webhook_url: str | None = field(default_factory=lambda: os.environ.get("WM_WEBHOOK_URL"))

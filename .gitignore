@@ -11,3 +11,7 @@ __pycache__/
 .DS_Store
 .acltest
 test-report.log
+console/node_modules/
+tests/realworld/.run/
+tests/realworld/inbox/
+tests/realworld/outbox/

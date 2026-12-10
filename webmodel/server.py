@@ -9,6 +9,7 @@ Agents get AGENT tools only. ADMIN tools live under /v1/admin/* and the admin UI
 import contextlib
 import inspect
 import os
+import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -16,6 +17,7 @@ from typing import Any
 from . import security as S
 from . import tools as T
 from .config import settings
+from .engine import VERSION
 from .obs import log
 
 try:
@@ -100,8 +102,13 @@ def build_mcp(stdio: bool = False) -> MCPServer:
 
 
 def build_app(host: str = "127.0.0.1"):
+    import asyncio
+    import json as _json
+
     from fastapi import FastAPI, HTTPException, Request
-    from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, Response
+    from fastapi.responses import (FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, Response,
+                                   StreamingResponse)
+    from fastapi.staticfiles import StaticFiles
 
     s = settings()
     mcp = build_mcp()
@@ -117,7 +124,7 @@ def build_app(host: str = "127.0.0.1"):
             yield
         await eng.stop()
 
-    app = FastAPI(title="webmodel", version="3.1", lifespan=lifespan,
+    app = FastAPI(title="webmodel", version=VERSION, lifespan=lifespan,
                   description="Page knowledge base + deterministic browser automation for AI agents.\n\n" + INSTRUCTIONS)
 
     @app.middleware("http")
@@ -149,7 +156,7 @@ def build_app(host: str = "127.0.0.1"):
 
     @app.get("/", include_in_schema=False)
     async def root():
-        return {"service": "webmodel", "version": "3.1", "agent_tools": list(T.BY_NAME), "docs": "/docs",
+        return {"service": "webmodel", "version": VERSION, "agent_tools": list(T.BY_NAME), "docs": "/docs",
                 "mcp": "/mcp", "admin": "/admin", "openai_tools": "/v1/tools/openai"}
 
     @app.get("/health", include_in_schema=False)
@@ -157,15 +164,77 @@ def build_app(host: str = "127.0.0.1"):
         b = eng._browser
         return {"ok": True, "browser": bool(b and b.is_connected()), "sessions": len(eng.sessions),
                 "paused_runs": len(eng.run_states), "running_runs": len(eng._run_tasks),
-                "egress_proxy": bool(eng.proxy), "version": "3.1"}
+                "egress_proxy": bool(eng.proxy), "version": VERSION}
 
     @app.get("/metrics", include_in_schema=False)
     async def metrics():
         return PlainTextResponse(eng.metrics.render())
 
+    console = Path(__file__).parent / "console"
+    # the console only ever talks to this origin: no third-party scripts, styles, fonts or beacons
+    csp = ("default-src 'self'; img-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; "
+           "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+    sec_headers = {"Content-Security-Policy": csp, "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer",
+                   "Cache-Control": "no-cache"}
+
     @app.get("/admin", include_in_schema=False)
+    @app.get("/admin/", include_in_schema=False)
     async def admin_ui():
+        index = console / "index.html"
+        if index.exists():
+            return HTMLResponse(index.read_text(encoding="utf-8"), headers=sec_headers)
         return HTMLResponse((Path(__file__).parent / "admin.html").read_text(encoding="utf-8"))
+
+    @app.get("/admin/classic", include_in_schema=False)
+    async def admin_classic():
+        return HTMLResponse((Path(__file__).parent / "admin.html").read_text(encoding="utf-8"))
+
+    if (console / "assets").exists():
+        app.mount("/admin/assets", StaticFiles(directory=str(console / "assets")), name="console-assets")
+
+    @app.get("/v1/events", tags=["meta"])
+    async def events(request: Request):
+        """Server-sent events for the console: one JSON object per change (approval, run, session, ...)."""
+        tenant = S.current().tenant
+        sid, q = eng.notifier.subscribe(tenant)
+
+        async def stream():
+            try:
+                yield ": connected\n\n"
+                while True:
+                    try:
+                        msg = await asyncio.wait_for(q.get(), 15)
+                        yield "data: " + _json.dumps(msg, ensure_ascii=False, default=str) + "\n\n"
+                    except asyncio.TimeoutError:
+                        if await request.is_disconnected():
+                            break
+                        yield ": ping\n\n"
+            finally:
+                eng.notifier.unsubscribe(sid)
+        return StreamingResponse(stream(), media_type="text/event-stream",
+                                 headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
+
+    @app.get("/v1/sessions/{session_id}/screenshot.jpg", tags=["files"])
+    async def screenshot_jpg(session_id: str, quality: int = 60):
+        s = eng._owned(S.current(), session_id)
+        data = await s.page.screenshot(type="jpeg", quality=max(20, min(quality, 90)))
+        return Response(data, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+    @app.get("/v1/runs/{run_id}/steps/{i}/shot.jpg", tags=["files"])
+    async def run_step_shot(run_id: str, i: int):
+        eng.get_run(S.current(), run_id)  # tenant check
+        f = eng.step_shot_path(S.current().tenant, run_id, i)
+        if not re.fullmatch(r"[\w-]{1,40}", run_id) or not f.exists():
+            raise HTTPException(404, "no screenshot for this step")
+        return FileResponse(str(f), media_type="image/jpeg", headers={"Cache-Control": "private, max-age=3600"})
+
+    @app.get("/v1/pages/shot.jpg", tags=["files"])
+    async def page_shot(page_id: str):
+        eng._kb(S.current(), page_id)  # exists in this tenant
+        f = eng.page_shot_path(S.current().tenant, page_id)
+        if not f.exists():
+            raise HTTPException(404, "no picture stored for this page")
+        return FileResponse(str(f), media_type="image/jpeg", headers={"Cache-Control": "no-cache"})
 
     @app.get("/v1/me", tags=["meta"])
     async def whoami():

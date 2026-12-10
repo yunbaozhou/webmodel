@@ -1,0 +1,31 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Forms seen in the wild</title>
+<style>body{font-family:sans-serif;max-width:820px;margin:30px auto}label{cursor:pointer;display:block;margin-top:10px}
+ .modal{position:fixed;inset:0;background:#0008;z-index:50}.modal .box{background:#fff;width:420px;margin:120px auto;padding:20px}
+ .modal-footer p{cursor:pointer;text-align:right}</style></head><body>
+<!-- patterns copied from real sites that the tidy demo pages did not have -->
+<h3>Dropdown List</h3>
+<select id="dropdown"><option value="">Please select an option</option><option value="1">Option 1</option><option value="2">Option 2</option></select>
+<form onsubmit="event.preventDefault();out('saved '+document.getElementById('inputName').value+' / '+document.getElementById('city').value)">
+  <label class="control-label" for="inputName">Name</label><div class="controls"><input type="text" id="inputName"></div>
+  <table><tr><td>City</td><td><input type="text" id="city"></td></tr></table>
+  <label class="control-label" for="nameOnCard">Name on Card</label><div class="controls"><input type="text" id="nameOnCard"></div>
+  <input type="submit" value="Save details">
+</form>
+<!-- Element Plus 2.x select: role=combobox is a tiny read-only input lying under the placeholder; options render under <body> -->
+<div class="el-form-item" style="margin-top:14px"><label class="el-form-item__label">优先级</label>
+ <div class="el-form-item__content"><div class="el-select" style="display:inline-block;width:220px">
+  <div class="el-select__wrapper" style="border:1px solid #999;padding:4px 10px;position:relative;cursor:pointer;min-height:24px" onclick="openSel(this)">
+   <div class="el-select__selection"><div class="el-select__selected-item el-select__input-wrapper"><input class="el-select__input" role="combobox" readonly aria-expanded="false" aria-haspopup="listbox" style="width:11px;border:0;padding:0"></div>
+    <div class="el-select__selected-item el-select__placeholder" style="position:absolute;left:10px;top:4px;right:10px"><span>Select</span></div></div></div></div></div></div>
+<p><a href="#" onclick="out('link clicked');return false">click here</a></p>
+<p id="out" role="status"></p>
+<div class="modal" id="ad" style="display:none"><div class="box"><h3>THIS IS A MODAL WINDOW</h3><p>It's commonly used to encourage a user to take an action.</p>
+  <div class="modal-footer"><p onclick="document.getElementById('ad').style.display='none'">Close</p></div></div></div>
+<script>const out = t => document.getElementById('out').textContent = t;
+ function openSel(w){ document.querySelectorAll('.el-popper').forEach(p => p.remove());
+   const p = document.createElement('div'); p.className = 'el-popper el-select__popper'; const r = w.getBoundingClientRect();
+   p.style.cssText = `position:absolute;left:${r.left}px;top:${r.bottom + window.scrollY}px;background:#fff;border:1px solid #999;z-index:20`;
+   p.innerHTML = '<ul role="listbox" style="margin:0;padding:4px 0">' + ['低', '中', '高'].map(x => `<li role="option" class="el-select-dropdown__item" style="list-style:none;padding:4px 14px;cursor:pointer">${x}</li>`).join('') + '</ul>';
+   p.onclick = e => { if (e.target.tagName === 'LI') { w.querySelector('.el-select__placeholder span').textContent = e.target.textContent; out('priority ' + e.target.textContent); p.remove(); } };
+   document.body.appendChild(p); }
+ if (location.hash !== '#noad') setTimeout(() => { document.getElementById('ad').style.display = 'block'; }, 300);</script></body></html>

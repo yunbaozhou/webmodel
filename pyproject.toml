@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "webmodel"
-version = "3.1.0"
+version = "3.2.0"
 description = "Page knowledge base + deterministic browser automation for any AI agent (MCP, REST/OpenAPI, function calling)"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -19,7 +19,7 @@ webmodel = "webmodel.cli:main"
 packages = ["webmodel"]
 
 [tool.setuptools.package-data]
-webmodel = ["extract.js", "admin.html"]
+webmodel = ["extract.js", "admin.html", "console/*", "console/assets/*"]
 
 [project.optional-dependencies]
 test = ["pytest>=8"]

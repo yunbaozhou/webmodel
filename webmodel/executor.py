@@ -68,6 +68,24 @@ _LOGIN_JS = r"""() => {
 }"""
 
 
+# A page that is only the answer of an anti-bot gateway / WAF. These pages are tiny and carry a recognisable marker.
+_BLOCK_JS = r"""() => {
+  const t = (document.body && document.body.innerText || '').trim();
+  if (t.length > 1500) return null;
+  const m = t.match(/whaleguard\s*blockId|access denied|request blocked|you have been blocked|attention required|unusual traffic|are you a robot|pardon our interruption|访问被拒绝|訪問被拒絕|请求被拦截|請求被攔截|您的访问出现异常|系统检测到异常|error\s*1020|bot detection|automated (access|queries)/i);
+  if (m) return m[0];
+  return null;
+}"""
+
+
+async def detect_block(page) -> str | None:
+    """Marker text if the page is a refusal from the site's bot protection (not something to work around)."""
+    try:
+        return await page.evaluate(_BLOCK_JS)
+    except Exception:
+        return None
+
+
 async def detect_captcha(page) -> str | None:
     try:
         return await page.evaluate(_CAPTCHA_JS)
@@ -92,7 +110,7 @@ _FORM_JS = r"""() => {
   for (const el of document.querySelectorAll('input,select,textarea,[contenteditable=""],[contenteditable=true],[role=combobox],[role=switch],[aria-checked]')) {
     if (out.length >= 300) break;
     const tag = el.tagName.toLowerCase(), type = (el.getAttribute('type') || '').toLowerCase();
-    if (type === 'hidden' || !vis(el)) continue;
+    if (['hidden', 'submit', 'button', 'reset', 'image'].includes(type) || !vis(el)) continue;
     let kind = type || tag, v;
     if (tag === 'select') v = [...el.selectedOptions].map(o => t(o.textContent)).join(',');
     else if (type === 'checkbox' || type === 'radio') v = el.checked ? 'on' : '';
@@ -141,7 +159,7 @@ async def focus_context(page) -> str:
 
 
 # --------------------------------------------------------------------------- overlays
-_OVERLAY_SEL = ("[role=dialog]:visible, [role=alertdialog]:visible, [aria-modal=true]:visible, .modal.show:visible, "
+_OVERLAY_SEL = ("[role=dialog]:visible, [role=alertdialog]:visible, [aria-modal=true]:visible, .modal:visible, "
                 ".el-dialog__wrapper:visible, .el-message-box__wrapper:visible, .ant-modal-wrap:visible, "
                 "[class*=cookie]:visible, [id*=cookie]:visible, [class*=consent]:visible, [id*=consent]:visible, "
                 "[class*=popup]:visible, [class*=notice-modal]:visible")
@@ -181,6 +199,18 @@ async def dismiss_overlays(page, protect_text: list[str] | None = None, log: Cal
                     log(f"    dismissed overlay via {name!r}")
                     await settle(page, 200, 1500)
                     break
+            else:
+                # some sites close with a plain <p>Close</p> or <span>×</span>: any leaf whose whole text is a close word
+                try:
+                    leaf = ov.get_by_text(_CLOSE_NAMES).last
+                    if await leaf.count() and await leaf.is_visible():
+                        name = (await leaf.inner_text(timeout=300)).strip()
+                        await leaf.click(timeout=1500)
+                        closed.append(name)
+                        log(f"    dismissed overlay via text {name!r}")
+                        await settle(page, 200, 1500)
+                except Exception:
+                    pass
     except Exception:
         pass
     if not closed:
@@ -350,8 +380,38 @@ async def check_condition(page, kb, cond: dict, timeout_ms: int) -> tuple[bool, 
 
 # --------------------------------------------------------------------------- actions
 async def _select_custom(page, loc, value: str, timeout_ms: int):
-    """Component-library dropdowns (Element/Ant/MUI...) often render options in a portal under <body>."""
-    await loc.click(timeout=timeout_ms)
+    """Component-library dropdowns (Element/Ant/MUI...) often render options in a portal under <body>.
+
+    In current Element Plus / Ant Design the element with role=combobox is a tiny read-only <input> that sits under
+    the placeholder text, so it cannot be clicked itself (seen on element-plus.org: the click timed out). Open the
+    dropdown the way a person does: click the select's box; if that is not possible either, focus it and press ArrowDown."""
+    first_error: Exception | None = None
+    opened = False
+    try:
+        await loc.click(timeout=min(1500, timeout_ms))
+        opened = True
+    except Exception as e:  # noqa: BLE001
+        first_error = e
+    if not opened:
+        cls = "contains(concat(' ', normalize-space(@class), ' '), ' %s ')"
+        for name in ("el-select__wrapper", "ant-select-selector", "el-select", "ant-select", "arco-select-view", "n-base-selection",
+                     "t-select", "MuiSelect-select"):
+            box = loc.locator(f"xpath=ancestor-or-self::*[{cls % name}][1]")
+            try:
+                if await box.count():
+                    await box.click(timeout=min(2000, timeout_ms))
+                    opened = True
+                    break
+            except Exception:
+                continue
+    if not opened:
+        if "intercepts pointer events" in str(first_error):
+            raise first_error  # something else covers it (a popup): the engine closes that and retries
+        try:
+            await loc.focus(timeout=1500)
+            await page.keyboard.press("ArrowDown")
+        except Exception as e:
+            raise StepError(f"could not open the dropdown: {str(e).splitlines()[0][:160]}") from None
     await settle(page, 150, 1500)
     cands = [
         page.get_by_role("option", name=value, exact=True),
@@ -474,6 +534,7 @@ _BIGGEST_TABLE_JS = r"""() => {
 
 
 def _rows_to_records(rows: list[list[str]]) -> list:
+    rows = [[re.sub(r"\s+", " ", c).strip() if isinstance(c, str) else c for c in r] for r in rows]  # "Code\n(IATA)" -> one line
     rows = [r for r in rows if any(c for c in r)]
     if len(rows) >= 2 and len(set(rows[0])) == len(rows[0]) and all(rows[0]):
         head = rows[0]
@@ -514,6 +575,12 @@ async def extract_list(page, loc=None, value: Any = None) -> list:
 
 async def do_action(page, step: dict, loc, el: dict | None, *, timeout_ms: int, files: dict) -> Any:
     a, v = step["action"], step.get("value")
+    if a in ("click", "dblclick", "check", "uncheck"):
+        try:  # actionability check without acting: a popup over the target shows up here quickly
+            await loc.click(trial=True, timeout=min(1500, timeout_ms))
+        except Exception as e:  # noqa: BLE001
+            if "intercepts pointer events" in str(e):
+                raise  # the engine closes the overlay and retries
     if a == "click":
         await loc.click(timeout=timeout_ms)
     elif a == "dblclick":
@@ -567,12 +634,7 @@ async def do_action(page, step: dict, loc, el: dict | None, *, timeout_ms: int, 
     elif a == "extract_text":
         return (await loc.inner_text(timeout=timeout_ms)).strip()
     elif a == "extract_table":
-        rows = await loc.evaluate(_TABLE_JS)
-        rows = [r for r in rows if any(c for c in r)]
-        if len(rows) >= 2 and len(set(rows[0])) == len(rows[0]):
-            head = rows[0]
-            return [dict(zip(head, r)) for r in rows[1:] if len(r) == len(head)] or rows
-        return rows
+        return _rows_to_records(await loc.evaluate(_TABLE_JS))
     elif a == "extract_list":
         return await extract_list(page, loc, v)
     else:
@@ -623,12 +685,21 @@ async def page_action(page, step: dict, *, timeout_ms: int) -> Any:
     return None
 
 
-def find_by_text(kb: dict[str, Any], query: str, prefer: list[str] | None = None) -> str | None:
+_ACTION_ROLES = {
+    "fill": ("textbox", "searchbox", "combobox", "spinbutton"), "type": ("textbox", "searchbox", "combobox", "spinbutton"),
+    "set_value": ("textbox", "searchbox", "combobox", "spinbutton", "slider"),
+    "select": ("combobox", "listbox"), "check": ("checkbox", "radio", "switch"), "uncheck": ("checkbox", "switch"),
+    "upload": ("button", "textbox"), "extract_table": ("output",),
+}
+
+
+def find_by_text(kb: dict[str, Any], query: str, prefer: list[str] | None = None, action: str | None = None) -> str | None:
     """Free-text target ('登录', 'search box') -> element id; prefers currently visible ids.
 
     Exact and containing matches win. Mere similarity only counts for longer labels (>= 4 characters, ratio >= 0.8):
     two short labels that share a character ("提交" / "提示", "确认" / "确定") are different buttons, and clicking the
-    wrong one is worse than reporting that the target was not found."""
+    wrong one is worse than reporting that the target was not found. Among equally good matches the element whose
+    role suits the action wins."""
     q = query.lower().strip()
     if not q:
         return None
@@ -651,6 +722,8 @@ def find_by_text(kb: dict[str, Any], query: str, prefer: list[str] | None = None
             s = r if (len(q) >= 4 and r >= 0.8) else 0.0
         if s and eid in prefer_set:
             s += 0.4
+        if s and el.get("role") in _ACTION_ROLES.get(action or "", ()):
+            s += 0.25   # "fill Name": the text box called Name, not a label or button with the same text
         if s > score:
             best, score = eid, s
     return best if score >= 0.8 else None

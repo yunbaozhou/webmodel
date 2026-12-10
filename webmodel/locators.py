@@ -116,10 +116,30 @@ def frame_code(frame_chain: list[str] | None) -> str:
     return s
 
 
-async def verify(frame, el: dict[str, Any]) -> list[dict[str, Any]]:
-    """Keep only candidates that match exactly one element and that element is this one."""
+def _proven_in_page(el: dict[str, Any], spec: dict[str, Any]) -> bool:
+    """extract.js already checked (querySelectorAll) that this css selector matches exactly this element."""
+    fast = el.get("fast") or {}
+    if spec.get("by") != "css" or el.get("in_shadow"):
+        return False
+    v = spec["value"]
+    return bool((fast.get("css") and v == el.get("css")) or
+                (fast.get("id") and el.get("html_id") and v == f"#{_css_escape(el['html_id'])}") or
+                (fast.get("name") and el.get("html_name") and v == f'{el["tag"]}[name="{el["html_name"]}"]'))
+
+
+async def verify(frame, el: dict[str, Any], quick: bool = False) -> list[dict[str, Any]]:
+    """Keep only candidates that match exactly one element and that element is this one.
+    quick=True returns just the css candidates proven inside the page (no browser round trips): used when a very
+    large page has used up its verification time; the element stays usable and is completed on a later visit."""
     ok = []
     for spec in candidate_specs(el):
+        if _proven_in_page(el, spec):
+            ok.append(spec)
+            if len(ok) >= 3:
+                break
+            continue
+        if quick:
+            continue
         try:
             loc = build(frame, spec)
             if await loc.count() != 1:
@@ -127,7 +147,7 @@ async def verify(frame, el: dict[str, Any]) -> list[dict[str, Any]]:
             got = await loc.get_attribute("data-wm-id", timeout=1000)
             if got == el["wm_id"]:
                 ok.append(spec)
-                if len(ok) >= 4:
+                if len(ok) >= 3:
                     break
         except Exception:
             continue

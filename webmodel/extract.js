@@ -85,6 +85,38 @@
     return t.slice(0, 120);
   };
 
+  // Controls without a proper label are common in real forms: "<h3>Dropdown List</h3><select>", a table cell or a
+  // sibling <label> without "for". Take the short text right before the control as its name.
+  const nearbyText = (el) => {
+    const ok = (s) => { s = text(s); return s && s.length <= 40 ? s.replace(/[:：*]\s*$/, '') : ''; };
+    let p = el.previousElementSibling;
+    if (p && /^(LABEL|SPAN|B|STRONG|H1|H2|H3|H4|H5|H6|P|DIV|TD|TH|DT)$/.test(p.tagName) && !p.querySelector('input,select,textarea,button')) {
+      const t = ok(p.innerText); if (t) return t;
+    }
+    const prevText = el.previousSibling && el.previousSibling.nodeType === 3 ? ok(el.previousSibling.textContent) : '';
+    if (prevText) return prevText;
+    // component libraries (Element, Ant Design, Layui, Vant, Arco, Naive, TDesign): the label lives in the form item
+    const item = el.closest('.el-form-item,.ant-form-item,.form-group,.form-item,.layui-form-item,.van-field,.arco-form-item,.n-form-item,.t-form__item');
+    if (item && item.querySelectorAll('input:not([type=hidden]),select,textarea').length <= 2) {
+      const lab = item.querySelector('.el-form-item__label,.ant-form-item-label,.layui-form-label,.van-field__label,.arco-form-item-label,.n-form-item-label,.t-form__label,label');
+      if (lab && !lab.contains(el)) { const t = ok(lab.innerText); if (t) return t; }
+    }
+    // a select box that only shows placeholder text ("请选择")
+    const sel = el.closest('.el-select,.ant-select,.arco-select,.n-select,.t-select,.el-date-editor,.ant-picker');
+    if (sel) {
+      const ph = sel.querySelector('[class*=placeholder]');
+      if (ph) { const t = ok(ph.innerText); if (t) return t; }
+    }
+    for (let up = el.parentElement, i = 0; up && i < 2; up = up.parentElement, i++) {
+      if (up.querySelectorAll('input,select,textarea').length > 1) break;   // a container of several fields names none
+      p = up.previousElementSibling;
+      if (p && /^(LABEL|SPAN|B|STRONG|H1|H2|H3|H4|H5|H6|P|DIV|TD|TH|DT)$/.test(p.tagName) && !p.querySelector('input,select,textarea,button')) {
+        const t = ok(p.innerText); if (t) return t;
+      }
+    }
+    return '';
+  };
+
   const cssPath = (el) => {
     const parts = [];
     let cur = el;
@@ -125,6 +157,12 @@
     const explicit = el.getAttribute('role');
     let role = explicit && INTERACTIVE_ROLES.has(explicit) ? explicit : implicitRole(el);
     let custom = false;
+    // a <label> is the name of its control, not a control of its own (themes give labels a pointer cursor)
+    // Exception: a label whose own control is hidden is the visible half of a custom checkbox/switch - keep it.
+    if (!role && tag === 'label') {
+      const ctl = el.control || el.querySelector('input,select,textarea');
+      if (!ctl || isVisible(ctl)) continue;
+    }
     if (!role) {
       // Custom widgets: onclick / tabindex / pointer cursor that the parent does not already have.
       const s = getComputedStyle(el);
@@ -166,14 +204,25 @@
     }
     const dlg = el.closest('[role=dialog],[role=alertdialog],[aria-modal=true],dialog,.modal,.el-dialog,.el-message-box,' +
       '.el-popconfirm,.el-popover,.ant-modal,.ant-popconfirm,.ant-popover,.MuiDialog-root,.layui-layer,.van-dialog');
+    const uniq = (sel) => { try { const n = document.querySelectorAll(sel); return n.length === 1 && n[0] === el; } catch (e) { return false; } };
+    const cssP = cssPath(el), nameAttr = el.getAttribute('name');
+    const fast = {
+      css: uniq(cssP),
+      id: !!el.id && uniq('#' + CSS.escape(el.id)),
+      name: !!nameAttr && uniq(tag + '[name="' + nameAttr.replace(/"/g, '\\"') + '"]'),
+    };
+    let name = accName(el), nameFrom = null;
+    if (!name && ['input', 'select', 'textarea'].includes(tag)) { name = nearbyText(el); if (name) nameFrom = 'nearby'; }
     const info = {
       wm_id: id,
+      fast,
+      name_from: nameFrom,
       form_submit: formSubmit,
       dialog: dlg ? text(dlg.innerText).slice(0, 160) || null : null,
       tag,
       role,
       custom,
-      name: accName(el),
+      name,
       type: (el.getAttribute('type') || '').toLowerCase() || null,
       label: labelText(el) || null,
       placeholder: el.getAttribute('placeholder'),
@@ -188,8 +237,8 @@
       haspopup: el.getAttribute('aria-haspopup'),
       in_form: !!el.closest('form'),
       in_shadow: el.getRootNode() !== document,
-      css: cssPath(el),
-      box: [Math.round(r.x), Math.round(r.y), Math.round(r.width), Math.round(r.height)],
+      css: cssP,
+      box: [Math.round(r.x + window.scrollX), Math.round(r.y + window.scrollY), Math.round(r.width), Math.round(r.height)],
       context: ctx, row_key: rowKey, container_role: contRole,
     };
     if (tag === 'select') {
@@ -216,7 +265,7 @@
       wm_id: id, tag: el.tagName.toLowerCase(), role: 'output', custom: false,
       name: text(el.getAttribute('aria-label') || (cap && cap.textContent) || el.id || el.getAttribute('role') || 'output'),
       html_id: el.id || null, text: text(el.innerText || '').slice(0, 120) || null,
-      css: cssPath(el), box: (() => { const r = el.getBoundingClientRect(); return [Math.round(r.x), Math.round(r.y), Math.round(r.width), Math.round(r.height)]; })(),
+      css: cssPath(el), box: (() => { const r = el.getBoundingClientRect(); return [Math.round(r.x + window.scrollX), Math.round(r.y + window.scrollY), Math.round(r.width), Math.round(r.height)]; })(),
     });
   }
   return { url: location.href, title: document.title, elements: out };

@@ -40,6 +40,9 @@ from .db import DB
 from .egress import EgressProxy
 from .obs import Metrics, Notifier, log, warn
 
+VERSION = "3.2.0"
+
+
 class NeedsAction(Exception):
     pass
 
@@ -66,6 +69,7 @@ class Session:
     dialog_override: str | None = None
     tracing: bool = False
     run_id: str | None = None
+    nav_status: int | None = None                     # HTTP status of the last top-level navigation
     writes: list[str] = field(default_factory=list)   # non-GET requests the current step sent (audit)
     net: list[dict] = field(default_factory=list)     # recent JSON API responses (network_data)
     net_bytes: int = 0
@@ -280,6 +284,14 @@ class Engine:
                 pass
         page.on("dialog", lambda d: asyncio.ensure_future(on_dialog(d)))
 
+        def on_response(r):
+            try:
+                if r.request.is_navigation_request() and r.frame == page.main_frame and not (300 <= r.status < 400):
+                    s.nav_status = r.status
+            except Exception:
+                pass
+        page.on("response", on_response)
+
         async def on_nav(frame):
             # a redirect can end somewhere the request guard never saw; never leave a session parked there
             if frame.parent_frame is not None or not frame.url.startswith(("http://", "https://")):
@@ -325,6 +337,7 @@ class Engine:
                 pass
         self.sessions[sid] = s
         self.metrics.inc("sessions_opened")
+        self.notifier.emit("session", p.tenant, session_id=sid, change="opened")
         async with s.lock:
             try:
                 await page.goto(url, wait_until="domcontentloaded", timeout=45000)
@@ -334,15 +347,39 @@ class Engine:
             kb = await self._sync(s, force=True)
             view = self._view(s, kb)
         if not _internal:
-            self._audit(p, "open_session", {"url": url, "login_state": login_state}, sid)
+            self._audit(p, "open_session", {"url": url, "login_state": login_state, "http_status": s.nav_status}, sid)
         cap = await X.detect_captcha(page)
         if cap:
             view["warning"] = f"captcha/verification detected ({cap}); ask a human (admin UI -> sessions -> take over)"
+        await self._refusal(s, view)
         return view
+
+    async def _refusal(self, s: Session, view: dict) -> None:
+        """Say so when the site did not really serve the page: an HTTP error, or its bot protection answering instead.
+        Without this an agent gets an empty model with status ok and has no idea why."""
+        st = s.nav_status
+        blocked = await X.detect_block(s.page) if len(s.view) < 8 else None
+        if st and st >= 400:
+            view["http_status"] = st
+        if blocked:
+            view["access_refused"] = blocked
+            self.metrics.inc("sites_refused")
+            view["warning"] = (f"the site refused this browser ({blocked!r}"
+                               + (f", HTTP {st}" if st and st >= 400 else "") + "): its bot protection does not allow "
+                               "automated access. Do not retry or try to get around it; tell the user. Options: an "
+                               "official API or data feed of that site, another source, or a person using their own browser.")
+        elif st and st >= 400 and "warning" not in view:
+            view["warning"] = (f"the site answered HTTP {st} for this page"
+                               + (" (refused or rate-limited: do not retry in a loop)" if st in (401, 403, 429, 503) else ""))
 
     async def _close(self, sid: str):
         s = self.sessions.pop(sid, None)
         if s:
+            # an approval can only ever be used in the session that asked for it: once that is gone, close the request
+            # instead of leaving it in the approver's inbox forever
+            if self.db.expire_session_approvals(s.owner.tenant, sid):
+                self.notifier.emit("approval", s.owner.tenant, session_id=sid, status="expired")
+            self.notifier.emit("session", s.owner.tenant, session_id=sid, change="closed")
             try:
                 if s.tracing:
                     await s.context.tracing.stop()
@@ -380,15 +417,21 @@ class Engine:
         await A.settle(page, 200, 2500)
         pid = A.page_id_for(page.url)
         kb = self._kb_get(tenant, pid)
-        live = await A.extract_page(page, self.s.max_elements)
+        known = None
+        if kb:  # elements verified in full earlier keep their locators; partially verified ones get another go
+            known = {sig for sig, eid in kb.get("_sigs", {}).items() if not kb["elements"].get(eid, {}).get("partial")}
+        live = await A.extract_page(page, self.s.max_elements, known=known, budget_s=self.s.verify_budget_s)
         if kb is None:
             kb = A.new_kb(page.url, page.url, await page.title())
             ids, _ = A.register(kb, live, "S0")
+            await self._page_shot(tenant, kb, page)
             self._kb_put(tenant, kb, "first seen", snapshot=True)
         else:
             kb["title"] = await page.title()
             ids, _ = A.register(kb, live, "SD", desc="discovered at runtime")
             A.prune_dynamic(kb, protect=set(ids))
+            if not kb.get("shot"):
+                await self._page_shot(tenant, kb, page)
             self._kb_put(tenant, kb)
         s.page_id, s.synced_url, s.view, s.fp = pid, page.url, ids, await X.fingerprint(page)
         return kb
@@ -494,6 +537,36 @@ class Engine:
         except Exception:
             return None
 
+    def step_shot_path(self, tenant: str, run_id: str, i: int) -> Path:
+        return self.s.data / "shots" / tenant / "runs" / run_id / f"{int(i)}.jpg"
+
+    async def _step_shot(self, s: Session, i: int) -> bool:
+        """What the page looked like after step i of a run (JPEG; shown on the run timeline in the console)."""
+        try:
+            path = self.step_shot_path(s.owner.tenant, s.run_id, i)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            await s.page.screenshot(path=str(path), type="jpeg", quality=55, timeout=4000)
+            return True
+        except Exception:
+            return False
+
+    def page_shot_path(self, tenant: str, page_id: str) -> Path:
+        return self.s.data / "page_shots" / tenant / (hashlib.sha1(page_id.encode()).hexdigest() + ".jpg")
+
+    async def _page_shot(self, tenant: str, kb: dict, page) -> None:
+        """Full-page picture of a modelled page; the console draws the element boxes of the model on it."""
+        try:
+            path = self.page_shot_path(tenant, kb["page_id"])
+            path.parent.mkdir(parents=True, exist_ok=True)
+            size = await page.evaluate("() => [document.documentElement.scrollWidth, document.documentElement.scrollHeight]")
+            vp = page.viewport_size or {"width": 1366, "height": 900}
+            full = int(size[1]) <= 6000  # very long pages (endless lists): picture of the first screen only
+            await page.screenshot(path=str(path), type="jpeg", quality=55, timeout=8000, full_page=full)
+            kb["shot"] = {"w": max(int(size[0]), vp["width"]) if full else vp["width"],
+                          "h": max(int(size[1]), vp["height"]) if full else vp["height"], "at": int(time.time())}
+        except Exception:
+            pass
+
     async def _login_recover(self, s: Session, want_url: str | None) -> bool:
         """On an unexpected login page: run the site's login workflow, then return to want_url."""
         host = urlsplit(s.page.url).hostname or ""
@@ -555,6 +628,7 @@ class Engine:
             if step.get("action") not in X.ACTIONS:
                 raise ValueError(f"step {i}: unknown action {step.get('action')!r}; allowed {sorted(X.ACTIONS)}")
             rec: dict[str, Any] = {"i": i, "action": step["action"]}
+            t_step = time.monotonic()
             kb = await self._sync(s)
             url_before = s.page.url
             want, want_url = step.pop("page", None), step.pop("url", None)
@@ -577,10 +651,10 @@ class Engine:
             # ---- target text -> element ----
             if not step.get("element") and step.get("target") and \
                     step["action"] not in ("goto", "back", "reload", "wait", "wait_for", "assert_text", "scroll_until"):
-                eid = X.find_by_text(kb, str(step["target"]), prefer=s.view)
+                eid = X.find_by_text(kb, str(step["target"]), prefer=s.view, action=step["action"])
                 if not eid:
                     kb = await self._sync(s, force=True)
-                    eid = X.find_by_text(kb, str(step["target"]), prefer=s.view)
+                    eid = X.find_by_text(kb, str(step["target"]), prefer=s.view, action=step["action"])
                 if not eid:
                     rec.update(status="error", error=f"no element matches target {step['target']!r}")
                     results.append(rec)
@@ -664,7 +738,16 @@ class Engine:
                                                    heal_policy=self._heal_policy(risk))
                         out = await X.do_action(s.page, step, loc, el2, timeout_ms=tout, files=self._files(s))
                     else:
+                        if step["action"] in ("goto", "reload", "back"):
+                            s.nav_status = None
                         out = await X.page_action(s.page, step, timeout_ms=tout)
+                        if step["action"] == "goto":
+                            blocked = await X.detect_block(s.page)
+                            if blocked or (s.nav_status and s.nav_status >= 400):
+                                raise X.StepError(
+                                    (f"the site refused this browser ({blocked!r}): its bot protection does not allow "
+                                     "automated access; do not retry or work around it" if blocked else
+                                     f"the site answered HTTP {s.nav_status} for {str(step.get('value'))[:120]}"), rec)
                     await A.settle(s.page, 200, 3000)
                     if step.get("expect"):
                         ok_exp, why = await X.check_condition(s.page, kb, step["expect"], int(step.get("expect_timeout_ms", tout)))
@@ -688,8 +771,12 @@ class Engine:
                     break
                 await asyncio.sleep(0.5 * attempt)
             s.dialog_override = None
+            rec["ms"] = int((time.monotonic() - t_step) * 1000)
             if s.writes:
                 rec["requests"] = list(dict.fromkeys(s.writes))[:8]  # what this step sent to servers (audit trail)
+            if s.run_id and self.s.step_shots in ("runs", "all"):
+                if await self._step_shot(s, i):
+                    rec["shot"] = True
             if err is not None:
                 if err.kind == "needs_approval":  # heal needs confirmation
                     pending = await self._request_approval(s, {**step, "heal_candidate": rec.get("heal_candidate")}, el, i,
@@ -750,6 +837,7 @@ class Engine:
         # ---- wrap up ----
         kb = await self._sync(s, force=True)
         view = self._view(s, kb)
+        await self._refusal(s, view)
         if status in ("ok",) and s.status == "needs_human":
             s.status = "active"
         trace = None
@@ -779,7 +867,12 @@ class Engine:
         return res
 
     def _clean(self, s: Session, rec: dict) -> dict:
-        out = {k: v for k, v in rec.items() if k not in ("locator", "heal_patch", "promote")}
+        out = {k: v for k, v in rec.items() if k not in ("locator", "heal_patch", "promote", "heal_candidate")}
+        loc = rec.get("locator")
+        if isinstance(loc, dict):  # how the element was found, for the run timeline
+            out["via"] = " ".join(f"{k}={v}" for k, v in loc.items() if k != "exact")[:160]
+        if rec.get("heal_candidate"):
+            out["heal_to"] = rec["heal_candidate"].get("name")
         return s.redactor.obj(out)
 
     def _files(self, s: Session) -> dict:
@@ -1148,6 +1241,13 @@ class Engine:
             kb = await A.analyze_in_context(ctx, url, explore_states=explore, max_triggers=max_triggers,
                                             existing=copy.deepcopy(old) if old else None,
                                             log=lambda *a: log(" ".join(map(str, a))))
+            try:  # refresh the picture the console overlays the model on
+                pg = await ctx.new_page()
+                await pg.goto(url, wait_until="domcontentloaded", timeout=30000)
+                await A.settle(pg, 200, 2500)
+                await self._page_shot(p.tenant, kb, pg)
+            except Exception:
+                pass
         finally:
             await ctx.close()
         kb["explored"] = explore
@@ -1353,6 +1453,7 @@ class Engine:
                 self._cancelled.discard(rid)
                 return {"ok": False, "run_id": rid, "status": "cancelled"}
             self.db.update_run(rid, status="running", started=time.time())
+            self.notifier.emit("run", p.tenant, run_id=rid, status="running")
             t0 = time.monotonic()
             sid = None
             task = asyncio.current_task()
@@ -1375,6 +1476,7 @@ class Engine:
                 if hasattr(task, "uncancel"):
                     task.uncancel()
                 self.db.update_run(rid, status="cancelled", error="cancelled while running", finished=time.time())
+                self.notifier.emit("run", p.tenant, run_id=rid, status="cancelled")
                 self.metrics.inc("runs", status="cancelled")
                 if sid:
                     await self._close(sid)
@@ -1402,13 +1504,15 @@ class Engine:
         upd = dict(status=run_status, result=result, trace=rep.get("trace"))
         if run_status in ("needs_approval", "needs_human"):
             self.run_states[rid] = {"session_id": s.id, "steps": steps, "next": rep.get("next_index", 0),
-                                    "workflow": wf, "principal": p, "outputs": rep["outputs"], "t0": t0}
+                                    "workflow": wf, "principal": p, "outputs": rep["outputs"], "t0": t0,
+                                    "done": rep["steps"][:-1]}  # the paused step runs again on resume
         else:
             upd["finished"] = time.time()
             if run_status == "failed":
                 upd["error"] = rep.get("error") or next((x.get("error") for x in rep["steps"] if x.get("error")), "failed")
                 self.notifier.notify("run_failed", tenant=p.tenant, run_id=rid, workflow=wf["name"], error=upd["error"])
         self.db.update_run(rid, **upd)
+        self.notifier.emit("run", p.tenant, run_id=rid, status=run_status)
         self.metrics.inc("runs", status=run_status)
         self.metrics.observe("run", time.monotonic() - t0, workflow=wf["name"])
         out = {"ok": run_status == "succeeded", "run_id": rid, "status": run_status, "workflow": wf["name"],
@@ -1459,8 +1563,7 @@ class Engine:
             rep = await self._act_locked(s, remaining, approval_id=approval_id,
                                          trusted=st["workflow"].get("status") == "published", start_index=st["next"])
         rep["outputs"] = {**st["outputs"], **rep["outputs"]}
-        if rep.get("next_index") is not None:
-            rep["next_index"] = rep["next_index"]
+        rep["steps"] = st.get("done", []) + rep["steps"]  # the run record shows the whole run, not just the tail
         self._audit(p, "resume_run", {"run_id": rid, "approval_id": approval_id}, s.id, rid)
         return await self._finish_run(st["principal"], rid, st["workflow"], s, st["steps"], rep, False, st["t0"])
 
@@ -1484,6 +1587,7 @@ class Engine:
             if a.get("run_id") == rid:
                 self.db.decide_approval(p.tenant, a["id"], "expired", "")
         self._audit(p, "cancel_run", {"run_id": rid}, run_id=rid)
+        self.notifier.emit("run", p.tenant, run_id=rid, status="cancelled")
         return {"run_id": rid, "status": "cancelled"}
 
     def get_run(self, p: S.Principal, rid: str) -> dict:
@@ -1497,6 +1601,170 @@ class Engine:
     def workflow_script(self, p: S.Principal, name: str, version: int | None = None) -> str:
         wf = self.get_workflow(p, name, version)
         return C.generate_multi(lambda pid: self._kb_get(p.tenant, pid) or {"elements": {}}, wf)
+
+    def update_workflow(self, p: S.Principal, name: str, steps: list[dict], description: str | None = None,
+                        success: dict | None = None, start_url: str | None = None, base_version: int | None = None) -> dict:
+        """Save an edited copy of a workflow as a new draft (the console's editor).
+
+        Element identity is never taken from the caller: a step either points at a step of the base version
+        ({"_from": index}) and inherits its element snapshot, page and row parameter, or it is a new step whose
+        element (if any) is looked up in the page store. Only behaviour fields can be edited. Otherwise an edit could
+        relabel a dangerous button as a harmless one and slip past risk classification."""
+        p.require("operator")
+        base = self.get_workflow(p, name, base_version or None)
+        if not isinstance(steps, list) or not steps:
+            raise ValueError("steps must be a non-empty list")
+        if len(steps) > 300:
+            raise ValueError("too many steps (max 300)")
+        editable = ("action", "value", "as", "expect", "when", "optional", "retry", "dialog", "target")
+        protected = ("el", "page", "url", "element", "row_param", "auto")
+        out: list[dict] = []
+        for n, raw in enumerate(steps, 1):
+            if not isinstance(raw, dict):
+                raise ValueError(f"step {n}: must be an object")
+            src = raw.get("_from")
+            if src is not None:
+                if not isinstance(src, int) or not 0 <= src < len(base["steps"]):
+                    raise ValueError(f"step {n}: _from {src!r} is not a step of {name} v{base['version']}")
+                step = {k: copy.deepcopy(v) for k, v in base["steps"][src].items() if k in protected}
+                if step.get("auto"):
+                    out.append({**copy.deepcopy(base["steps"][src])})
+                    continue
+            else:
+                step = {}
+                if raw.get("element"):
+                    kb = self._kb_get(p.tenant, str(raw.get("page") or ""))
+                    if not kb or raw["element"] not in kb["elements"]:
+                        raise ValueError(f"step {n}: element {raw['element']!r} is not in the page store for page "
+                                         f"{raw.get('page')!r}")
+                    step["page"], step["element"] = kb["page_id"], raw["element"]
+                    step["el"] = {k: v for k, v in kb["elements"][raw["element"]].items()
+                                  if k not in ("value", "checked", "box", "last_seen", "text")}
+            for k in editable:
+                if raw.get(k) is not None and raw.get(k) != "":
+                    step[k] = raw[k]
+            if step.get("action") not in X.ACTIONS:
+                raise ValueError(f"step {n}: unknown action {step.get('action')!r}")
+            if "retry" in step:
+                step["retry"] = max(0, min(int(step["retry"]), 5))
+            for k in ("expect", "when"):
+                if k in step and not isinstance(step[k], dict):
+                    raise ValueError(f"step {n}: {k} must be an object such as {{\"text\": \"保存成功\"}}")
+            if step.get("dialog") not in (None, "accept", "dismiss"):
+                raise ValueError(f"step {n}: dialog must be accept or dismiss")
+            out.append(step)
+        secret_params = set(base.get("secret_params", []))
+        row_params = {x["row_param"] for x in out if x.get("row_param")}
+        found = sorted(set(re.findall(r"\{\{(\w+)\}\}", json.dumps(out, ensure_ascii=False))) | row_params
+                       | {sp for sp in secret_params if ("{{" + sp + "}}") in json.dumps(out, ensure_ascii=False)})
+        risky = sum(1 for x in out if S.classify(x["action"], x.get("el"), x.get("value")) == "risky")
+        wf = {"name": name, "description": base.get("description", "") if description is None else description,
+              "start_url": start_url or base["start_url"], "params": found,
+              "secret_params": sorted(sp for sp in secret_params if sp in found),
+              "success": base.get("success") if success is None else (success or None), "risky_steps": risky,
+              "pages": list(dict.fromkeys(x["page"] for x in out if x.get("page"))),
+              "created": _dt.datetime.now().isoformat(timespec="seconds"), "steps": out,
+              "edited_from": base["version"]}
+        if start_url:
+            S.check_url(start_url)
+        ver = self.db.put_workflow(p.tenant, wf, p.label, "draft")
+        self._audit(p, "update_workflow", {"name": name, "version": ver, "from": base["version"], "steps": len(out)})
+        return {"name": name, "version": ver, "status": "draft", "params": found, "risky_steps": risky, "steps": len(out)}
+
+    def get_page(self, p: S.Principal, pid: str) -> dict:
+        """The stored model of a page as data (elements with their boxes, states, picture size) for the console."""
+        kb = self._kb(p, pid)
+        has = self.page_shot_path(p.tenant, pid).exists()
+        els = {eid: {k: v for k, v in el.items() if k in ("role", "name", "tag", "type", "box", "context", "disabled",
+                                                           "dialog", "form_submit", "healed", "options", "locators")}
+               for eid, el in kb["elements"].items()}
+        for el in els.values():
+            el["locators"] = len(el.get("locators") or [])
+            if el.get("options"):
+                el["options"] = [o.get("label") for o in el["options"]][:30]
+        return {"page_id": kb["page_id"], "title": kb.get("title"), "url": kb.get("final_url") or kb.get("url"),
+                "version": kb.get("_version"), "explored": bool(kb.get("explored")), "analyzed_at": kb.get("analyzed_at"),
+                "shot": kb.get("shot") if has else None, "elements": els,
+                "states": [{"id": st["id"], "desc": st.get("desc"), "trigger": (st.get("trigger") or {}).get("element"),
+                            "elements": st["elements"]} for st in kb["states"] if st["elements"]],
+                "navigations": kb.get("navigations", [])[:50]}
+
+    def overview(self, p: S.Principal) -> dict:
+        """Numbers for the console's home page."""
+        now = time.time()
+        tz = None
+        try:
+            from .scheduler import _tz
+            tz = _tz()
+        except Exception:
+            pass
+        rows = self.db.run_stats(p.tenant, now - 14 * 86400)
+        days: dict[str, dict] = {}
+        today = _dt.datetime.fromtimestamp(now, tz).date()
+        for i in range(13, -1, -1):
+            d = (today - _dt.timedelta(days=i)).isoformat()
+            days[d] = {"day": d, "succeeded": 0, "failed": 0, "other": 0}
+        last24 = {"succeeded": 0, "failed": 0, "other": 0}
+        week = {"succeeded": 0, "failed": 0}
+        durations = []
+        for r in rows:
+            kind = r["status"] if r["status"] in ("succeeded", "failed") else "other"
+            d = _dt.datetime.fromtimestamp(r["created"], tz).date().isoformat()
+            if d in days:
+                days[d][kind] += 1
+            if r["created"] >= now - 86400:
+                last24[kind] += 1
+            if r["created"] >= now - 7 * 86400 and kind in week:
+                week[kind] += 1
+            if r["status"] == "succeeded" and r["started"] and r["finished"]:
+                durations.append(r["finished"] - r["started"])
+        done = week["succeeded"] + week["failed"]
+        mine = [x for x in self.sessions.values() if x.owner.tenant == p.tenant]
+        schedules = sorted((x for x in self.db.list_schedules(p.tenant) if x["enabled"]), key=lambda x: x["next_run"] or 0)
+        wfs = self.db.list_workflows(p.tenant)
+        return {
+            "pending_approvals": self.db.count("approvals", p.tenant, "status='pending'"),
+            "sessions_open": len(mine), "sessions_need_human": sum(1 for x in mine if x.status == "needs_human"),
+            "runs_running": sum(1 for rid in self._run_tasks if (self.db.get_run(p.tenant, rid) or {}).get("id")),
+            "runs_paused": sum(1 for st in self.run_states.values() if st["principal"].tenant == p.tenant),
+            "runs_24h": last24, "success_rate_7d": round(week["succeeded"] / done, 3) if done else None,
+            "runs_7d": done, "median_seconds": round(sorted(durations)[len(durations) // 2], 1) if durations else None,
+            "series": list(days.values()),
+            "recent_failures": self.db.search_runs(p.tenant, "failed", None, 5, 0)["items"],
+            "upcoming": [{"id": x["id"], "name": x["name"], "kind": x["kind"], "target": x["target"],
+                          "next_run": x["next_run"], "last_status": x["last_status"]} for x in schedules[:5]],
+            "changes": self.db.list_changes(p.tenant, 5),
+            "workflows": {"published": sum(1 for w in wfs if w["status"] == "published"),
+                          "draft": sum(1 for w in wfs if w["status"] == "draft"),
+                          "pending_drafts": sum(1 for w in wfs if w.get("has_unpublished_draft"))},
+            "pages": self.db.count("pages", p.tenant),
+            "health": {"browser": bool(self._browser and self._browser.is_connected()), "egress_proxy": bool(self.proxy),
+                       "uptime_s": int(now - self.metrics.started), "version": VERSION},
+        }
+
+    def system_info(self, p: S.Principal) -> dict:
+        p.require("admin")
+        s = self.s
+        counters: dict[str, float] = {}
+        for (name, _labels), v in self.metrics.counters.items():
+            counters[name] = counters.get(name, 0) + v
+        return {
+            "version": VERSION, "uptime_s": int(time.time() - self.metrics.started),
+            "browser": bool(self._browser and self._browser.is_connected()), "egress_proxy": bool(self.proxy),
+            "blocked_connections": self.proxy.blocked if self.proxy else 0,
+            "settings": {"allowed_hosts": s.allowed_hosts, "subresource_policy": s.subresource_policy,
+                         "block_private": s.block_private, "approval_mode": s.approval_mode, "approval_bind": s.approval_bind,
+                         "approval_ttl_s": s.approval_ttl_s, "heal_mode": s.heal_mode, "dialog_policy": s.dialog_policy,
+                         "max_sessions": s.max_sessions, "max_sessions_per_user": s.max_sessions_per_user,
+                         "workers": s.workers, "idle_timeout_s": s.idle_timeout, "rate_limit_per_min": s.rate_limit_per_min,
+                         "retention_days": s.retention_days, "audit_retention_days": s.audit_retention_days,
+                         "trace": s.trace_mode, "step_shots": s.step_shots, "net_capture": s.net_capture,
+                         "webhook": bool(s.webhook_url), "upstream_proxy": bool(s.upstream_proxy),
+                         "server_llm": llm.available(), "headless": s.headless},
+            "counters": counters,
+            "totals": {t: self.db.count(t, p.tenant) for t in ("runs", "approvals", "workflows", "pages", "users",
+                                                              "schedules", "audit", "secrets")},
+        }
 
     def delete_workflow(self, p: S.Principal, name: str) -> dict:
         p.require("admin")
@@ -1516,6 +1784,7 @@ class Engine:
         a = self.db.decide_approval(p.tenant, aid, "approved" if approve else "rejected", p.label, note)
         self._audit(p, "approval_decided", {"approval_id": aid, "approved": approve, "note": note},
                     a["session_id"], a["run_id"])
+        self.notifier.emit("approval", p.tenant, approval_id=aid, status=a["status"])
         if not approve and a.get("run_id") and a["run_id"] in self.run_states:
             st = self.run_states.pop(a["run_id"])
             self.db.update_run(a["run_id"], status="cancelled", error=f"approval rejected: {note}", finished=time.time())

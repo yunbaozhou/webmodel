@@ -418,3 +418,35 @@ def test_egress_proxy_end_to_end(monkeypatch):
     assert out["refused_plain"].startswith(b"HTTP/1.1 403") and out["refused_tunnel"].startswith(b"HTTP/1.1 403")
     assert blocked == 2
     assert b"hello from origin /b" in out["chained_plain"] and b"hello from origin /tunnelled" in out["chained_tunnel"]
+
+
+def test_backup_is_consistent_and_leaves_the_vault_key_out(tmp_path):
+    import tarfile
+    from webmodel.cli import backup
+    from webmodel.db import DB
+    from webmodel.security import Vault
+    from webmodel.config import settings
+    data = settings().data
+    db = DB(data / "webmodel.db")
+    Vault(db).put("t", "pw", "abc", "me")                 # creates secret.key in the data directory
+    db.put_workflow("t", {"name": "w", "steps": []}, "u")
+    (data / "states" / "t").mkdir(parents=True, exist_ok=True)
+    (data / "states" / "t" / "login.json").write_text("{}")
+    out = backup(data, tmp_path / "bk")
+    names = tarfile.open(out).getnames()
+    assert "webmodel.db" in names and "states/t/login.json" in names
+    assert not any("secret.key" in n for n in names)
+    tarfile.open(out).extract("webmodel.db", tmp_path / "restore")
+    assert DB(tmp_path / "restore" / "webmodel.db").get_workflow("t", "w")["name"] == "w"
+
+
+def test_find_by_text_prefers_a_role_that_fits_the_action():
+    from webmodel.executor import find_by_text
+    kb = {"elements": {"e1": {"role": "button", "name": "Name"}, "e2": {"role": "textbox", "name": "Name"},
+                       "e3": {"role": "textbox", "name": "Name on Card"}, "e4": {"role": "combobox", "name": "Country"},
+                       "e5": {"role": "link", "name": "Country"}}}
+    vis = list(kb["elements"])
+    assert find_by_text(kb, "Name", vis, action="fill") == "e2"
+    assert find_by_text(kb, "Name", vis, action="click") == "e1"      # first exact match, nothing better suited
+    assert find_by_text(kb, "Country", vis, action="select") == "e4"
+    assert find_by_text(kb, "Name on Card", vis, action="fill") == "e3"

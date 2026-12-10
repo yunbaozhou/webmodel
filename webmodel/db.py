@@ -322,6 +322,72 @@ class DB:
             args += (status,)
         return [dict(r) for r in self.q(sql + " ORDER BY created DESC LIMIT ?", args + (limit,))]
 
+    def search_runs(self, tenant: str, status: str | None = None, q: str | None = None, limit: int = 50,
+                    offset: int = 0) -> dict:
+        where, args = "tenant=?", [tenant]
+        if status:
+            where += " AND status=?"
+            args.append(status)
+        if q:
+            where += " AND (ref LIKE ? OR user LIKE ? OR id LIKE ? OR error LIKE ?)"
+            args += [f"%{q}%"] * 4
+        total = self.q(f"SELECT COUNT(*) c FROM runs WHERE {where}", tuple(args))[0]["c"]
+        rows = self.q(f"SELECT id,user,kind,ref,status,error,created,started,finished,trace FROM runs WHERE {where} "
+                      "ORDER BY created DESC LIMIT ? OFFSET ?", tuple(args) + (limit, offset))
+        return {"total": total, "items": [dict(r) for r in rows]}
+
+    def run_stats(self, tenant: str, since: float) -> list[dict]:
+        return [dict(r) for r in self.q("SELECT status, created, started, finished FROM runs WHERE tenant=? AND created>=?",
+                                        (tenant, since))]
+
+    def count(self, table: str, tenant: str, where: str = "", args: tuple = ()) -> int:
+        assert table in ("runs", "approvals", "workflows", "pages", "users", "schedules", "audit", "secrets")
+        return self.q(f"SELECT COUNT(*) c FROM {table} WHERE tenant=?" + (f" AND {where}" if where else ""),
+                      (tenant,) + args)[0]["c"]
+
+    def search_approvals(self, tenant: str, status: str | None = None, limit: int = 50, offset: int = 0) -> dict:
+        where, args = "tenant=?", [tenant]
+        if status == "decided":
+            where += " AND status!='pending'"
+        elif status:
+            where += " AND status=?"
+            args.append(status)
+        total = self.q(f"SELECT COUNT(*) c FROM approvals WHERE {where}", tuple(args))[0]["c"]
+        out = []
+        for r in self.q("SELECT id,user,session_id,run_id,page_id,url,step,element,reason,status,decided_by,decided,note,created,"
+                        f"shot IS NOT NULL AS has_shot FROM approvals WHERE {where} ORDER BY created DESC LIMIT ? OFFSET ?",
+                        tuple(args) + (limit, offset)):
+            d = dict(r)
+            d["step"], d["element"] = json.loads(d["step"]), json.loads(d["element"])
+            out.append(d)
+        return {"total": total, "items": out}
+
+    def search_audit(self, tenant: str, q: str | None = None, event: str | None = None, user: str | None = None,
+                     since: float | None = None, until: float | None = None, run_id: str | None = None,
+                     session_id: str | None = None, limit: int = 100, offset: int = 0) -> dict:
+        where, args = "tenant=?", [tenant]
+        for col, val in (("event", event), ("run_id", run_id), ("session_id", session_id)):
+            if val:
+                where += f" AND {col}=?"
+                args.append(val)
+        if user:
+            where += " AND user LIKE ?"
+            args.append(f"%{user}%")
+        if q:
+            where += " AND (detail LIKE ? OR event LIKE ? OR user LIKE ?)"
+            args += [f"%{q}%"] * 3
+        if since:
+            where += " AND ts>=?"
+            args.append(since)
+        if until:
+            where += " AND ts<=?"
+            args.append(until)
+        total = self.q(f"SELECT COUNT(*) c FROM audit WHERE {where}", tuple(args))[0]["c"]
+        rows = self.q(f"SELECT * FROM audit WHERE {where} ORDER BY id DESC LIMIT ? OFFSET ?", tuple(args) + (limit, offset))
+        events = [r["event"] for r in self.q("SELECT DISTINCT event FROM audit WHERE tenant=? ORDER BY event", (tenant,))]
+        return {"total": total, "events": events,
+                "items": [{**dict(r), "detail": json.loads(r["detail"] or "{}")} for r in rows]}
+
     # -------------------------------------------------------------- approvals
     def create_approval(self, **kw) -> str:
         aid = new_id("a", 9)
@@ -349,6 +415,10 @@ class DB:
         if not n:
             raise ValueError("approval not found or already decided")
         return self.get_approval(tenant, aid)
+
+    def expire_session_approvals(self, tenant: str, session_id: str) -> int:
+        return self.x("UPDATE approvals SET status='expired', decided=? WHERE tenant=? AND session_id=? "
+                      "AND status IN ('pending','approved')", (time.time(), tenant, session_id))
 
     def list_approvals(self, tenant: str, status: str | None = "pending", limit: int = 100) -> list[dict]:
         sql = "SELECT id,user,session_id,run_id,page_id,url,step,element,reason,status,decided_by,created FROM approvals WHERE tenant=?"

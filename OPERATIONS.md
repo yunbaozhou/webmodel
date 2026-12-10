@@ -13,7 +13,9 @@ WM_ALLOWED_HOSTS=erp.mycorp.com,oa.mycorp.com webmodel serve --host 0.0.0.0 --po
 ```
 - 沒有任何用戶時服務**拒絕啟動**（本機開發可用 `WM_DEV=1` 跳過）。
 - 對外暴露時，請在前面加 TLS 反向代理（nginx / caddy），服務本身只提供 HTTP。
-- 管理台：`http://host:8800/admin`，用 admin key 登錄。
+- 管理台：`http://host:8800/admin`，用 API key 登錄（admin 能審批和管理，operator 能看和編輯草稿，viewer 只讀）。
+  管理台是打包好的靜態文件，隨 Python 包一起安裝，帶嚴格的內容安全策略，不加載任何外部資源。舊版在 `/admin/classic`。
+  實時更新走 `GET /v1/events`（server-sent events）：反向代理不要緩衝這個路徑（見 `deploy/Caddyfile`）。
 
 ### 團隊服務器部署（推薦形態）
 1. 一台只用來跑 webmodel 的 Linux 主機或容器（4 GB 內存起，見下面的容量估算），網絡上只放行到目標業務系統和必要的公網出口。
@@ -23,6 +25,9 @@ WM_ALLOWED_HOSTS=erp.mycorp.com,oa.mycorp.com webmodel serve --host 0.0.0.0 --po
    每個 agent / 平台各建一個 operator。審批需要「申請人以外的 admin」，所以至少要有兩個身份。
 4. `docker compose up -d`，前面放 nginx / caddy 做 TLS，只把 443 對團隊開放；`/metrics` 接 Prometheus。
 5. 每天備份數據卷（見第 6 節）；升級前先備份，啟動時數據庫會自動遷移。
+
+不用 Docker 時：`deploy/webmodel.service`（systemd，帶只讀文件系統等加固）、`deploy/webmodel.env.example`、
+`deploy/Caddyfile`（TLS 反向代理）、`deploy/backup.sh`（每日備份，保留 14 份）。
 
 注意：Docker 鏡像的構建在開發環境裡沒有條件實測，首次構建請留意 `playwright install --with-deps chromium` 這一步。
 
@@ -55,6 +60,9 @@ WM_ALLOWED_HOSTS=erp.mycorp.com,oa.mycorp.com webmodel serve --host 0.0.0.0 --po
 | `WM_IDLE_TIMEOUT` | 900 | 空閒會話回收秒數（暫停中的運行是 4 倍） |
 | `WM_STEP_TIMEOUT_MS` | 8000 | 單步超時 |
 | `WM_MAX_STEPS_PER_CALL` | 60 | 每次 act 最多步驟數 |
+| `WM_MAX_ELEMENTS` | 400 | 每個頁面最多建模多少個元素 |
+| `WM_VERIFY_BUDGET_S` | 6 | 每次建模最多花多少秒驗證定位器。超出的元素先只保留頁面內已驗證的 css 定位器，下次訪問補全。大頁面首次打開的耗時大致等於這個值 |
+| `WM_STEP_SHOTS` | runs | 逐步截圖：`runs` 工作流運行的每一步（管理台運行時間軸用）、`all`、`off`。截圖會拍到頁面上的業務數據，按 `WM_RETENTION_DAYS` 清理 |
 | `WM_WORKERS` | 4 | 工作流並發運行數 |
 | `WM_RATE_LIMIT` | 240 | 每用戶每分鐘調用次數 |
 | `WM_TRACE` | on_failure | 保存 Playwright trace：`off` / `on_failure` / `always` |
@@ -95,20 +103,22 @@ WM_ALLOWED_HOSTS=erp.mycorp.com,oa.mycorp.com webmodel serve --host 0.0.0.0 --po
 - 白名單裡明確列出的域名視為可信，不做內網地址檢查（這是允許訪問內部系統的方式）。
 - 要完全隔離，仍建議把服務部署在只能訪問目標系統的網段裡。
 - 訪問第三方公網網站時，請遵守對方的服務條款和訪問頻率限制；遇到驗證碼或人機驗證只會轉人工，不會嘗試繞過。
+- 有反爬網關的網站（實測：攜程、Trip.com）會直接拒絕自動化瀏覽器。系統會如實報告 `access_refused`，不做瀏覽器偽裝。
+  這類網站的數據請走官方接口。
 
 ## 4. 日常操作
 
 | 場景 | 操作 |
 |---|---|
-| 審批 | 管理台「待審批」（帶截圖），或 `webmodel approve <id>`；收到 webhook `approval_requested` 後處理 |
-| 驗證碼 / 雙因素認證 | 收到 `needs_human` 通知 → 管理台「會話/接管」→ 點擊截圖操作頁面、輸入驗證碼 → 「處理完成」→ 在「運行記錄」點「繼續」 |
+| 審批 | 管理台「審批」（截圖 + 將要提交的表單內容），或 `webmodel approve <id>`；收到 webhook `approval_requested` 後處理 |
+| 驗證碼 / 雙因素認證 | 收到 `needs_human` 通知 → 管理台「會話」→ 點開會話，點擊畫面操作頁面、輸入驗證碼 →「處理完成，交回 agent」→ 在「運行」裡點「繼續運行」 |
 | 發布工作流 | 管理台「工作流」→ 查看步驟和導出腳本 → 發布。發布後才能定時運行 |
-| 回滾 | 工作流：「查看」→ 選舊版本「發布此版本」。頁面模型：「頁面模型」→ 版本 → 回滾 |
-| 登錄過期 | 先錄一個登錄工作流並發布，再在「密鑰/站點」為域名配置自動重新登錄（密碼用 `{{secret:名稱}}`） |
-| 頁面改版 | 給關鍵頁面建 `monitor` 定時任務；收到 `page_changed` 後查看「頁面變更」，必要時重新 `analyze_page` |
-| 排查失敗 | 「運行記錄」→ 詳情 → 下載 Trace，用 `npx playwright show-trace x.zip` 逐步回放 |
+| 回滾 | 工作流：「版本與對比」→ 舊版本「發布這個版本」。頁面模型：點開頁面 →「版本」→「回滾到這個版本」 |
+| 登錄過期 | 先錄一個登錄工作流並發布，再在「密鑰與站點」為域名配置自動重新登錄（密碼用 `{{secret:名稱}}`） |
+| 頁面改版 | 給關鍵頁面建 `monitor` 定時任務；收到 `page_changed` 後查看「頁面模型」→「改版記錄」，必要時在頁面詳情裡點「重新分析」 |
+| 排查失敗 | 「運行」→ 點開運行，看時間軸上出錯那一步的截圖和定位方式；需要時下載 Trace，用 `npx playwright show-trace x.zip` 逐步回放 |
 | 輪換 key | `webmodel user rotate <user_id>`，或管理工具 `rotate_user_key`；停用：`webmodel user disable <user_id>` |
-| 取消運行 | 管理台「運行記錄」→「取消」，或 `cancel_run(run_id)`：正在執行的運行會被真正中斷並關閉瀏覽器會話（發起人或 admin） |
+| 取消運行 | 管理台「運行」→ 點開運行 →「取消運行」，或 `cancel_run(run_id)`：正在執行的運行會被真正中斷並關閉瀏覽器會話（發起人或 admin） |
 | 取數 | agent 調用 `extract_data` / `network_data`；數據集在 `wm_data/downloads/<租戶>/datasets/`，也可經 `GET /v1/files/downloads/datasets/<名稱>.csv` 下載 |
 | 新版工作流上線 | agent 保存只產生草稿，已發布版本繼續生效；管理台「工作流」會顯示「草稿 vN 待發布」，核對後點「發布 vN」 |
 
@@ -121,14 +131,18 @@ WM_ALLOWED_HOSTS=erp.mycorp.com,oa.mycorp.com webmodel serve --host 0.0.0.0 --po
 
 ## 6. 備份與升級
 
-- 備份：`sqlite3 $WM_DATA/webmodel.db ".backup backup.db"`，再加上 `states/`、`uploads/`。`WM_SECRET_KEY` 另行保管，丟失後密鑰庫無法解密。
+- 備份：`webmodel backup /path/to/backups` 生成一個 `webmodel-backup-時間.tar.gz`（數據庫的在線一致性快照 + `states/`、`uploads/`、`page_shots/`），服務不用停。
+  備份**不包含**密鑰庫的 key（`secret.key` / `WM_SECRET_KEY`）：請另行保管，丟失後密鑰庫無法解密；兩者放在一起等於把密碼和鑰匙一起交出去。
+- 恢復：停服務 → 把備份解壓到空的 `WM_DATA` → 放回 key → 啟動。
 - 升級：停服務 → 備份 → 更新代碼或鏡像 → 啟動。數據庫在啟動時自動遷移（只向前，`PRAGMA user_version` 記錄層級）；3.0 的數據庫可以直接被 3.1 打開，已發布的工作流保持已發布。降級前請用備份恢復。
 - 清理：自動按 `WM_RETENTION_DAYS` 清理；手動清理用 `webmodel purge` 或管理工具 `purge_old_data`。
 
 ## 7. 測試
 
 ```bash
-bash tests/run_all.sh    # 單元測試（26 項）+ 生產集成測試（103 項），自動起演示站和服務
+bash tests/run_all.sh    # 單元（28 項）+ 生產集成（112 項）+ 管理台瀏覽器測試（26 項），自動起演示站和服務
 ```
+改了 `console/` 下的源碼後：`cd console && npm ci && npm run build`（輸出到 `webmodel/console/`），再跑測試。
+界面文字以繁體中文為鍵：英文在 `console/src/en.json`，簡體由 `python console/scripts/i18n.py` 生成。
 測試使用獨立端口（18800 / 18765 / 18766，可用 `PORT`、`DEMO_PORT`、`AUX_PORT` 覆蓋）和臨時數據目錄，
 不會碰正在運行的服務和它的數據。macOS 上可以直接雙擊 `運行測試.command`。

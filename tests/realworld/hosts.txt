@@ -1,0 +1,13 @@
+# Hosts the real-website test instance may open (one per line; same syntax as WM_ALLOWED_HOSTS).
+# Read-only assets from other public hosts are allowed by WM_SUBRESOURCE_POLICY=public; navigation and writes are not.
+*.ctrip.com
+*.trip.com
+# public practice / demo sites that exist for automated testing
+blazedemo.com
+books.toscrape.com
+the-internet.herokuapp.com
+# read-only reference pages
+en.wikipedia.org
+# real component-library documentation (Element Plus, Ant Design)
+element-plus.org
+ant.design

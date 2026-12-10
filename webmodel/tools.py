@@ -414,6 +414,48 @@ async def rotate_user_key(user_id: str) -> dict:
     return {"user_id": user_id, "api_key": key}
 
 
+async def overview() -> dict:
+    """Home-page numbers: pending approvals, runs of the last days, sessions, upcoming schedules, health."""
+    return engine().overview(me())
+
+
+async def system_info() -> dict:
+    """Effective settings, health and counters (admin)."""
+    return engine().system_info(me())
+
+
+async def search_runs(status: Optional[str] = None, q: Optional[str] = None, limit: int = 50, offset: int = 0) -> dict:
+    """Runs with filter, text search and paging: {total, items}."""
+    return engine().db.search_runs(me().tenant, status, q, max(1, min(limit, 200)), max(0, offset))
+
+
+async def search_approvals(status: Optional[str] = None, limit: int = 50, offset: int = 0) -> dict:
+    """Approvals with paging; status: pending | approved | rejected | used | expired | decided (= not pending)."""
+    return engine().db.search_approvals(me().tenant, status, max(1, min(limit, 200)), max(0, offset))
+
+
+async def search_audit(q: Optional[str] = None, event: Optional[str] = None, user: Optional[str] = None,
+                       since: Optional[float] = None, until: Optional[float] = None, run_id: Optional[str] = None,
+                       session_id: Optional[str] = None, limit: int = 100, offset: int = 0) -> dict:
+    """Audit log with filters and paging: {total, events, items}."""
+    me().require("admin")
+    return engine().db.search_audit(me().tenant, q, event, user, since, until, run_id, session_id,
+                                    max(1, min(limit, 500)), max(0, offset))
+
+
+async def get_page(page_id: PageId) -> dict:
+    """Stored page model as data: elements with boxes, states, picture size."""
+    return engine().get_page(me(), page_id)
+
+
+async def update_workflow(name: str, steps: list[dict[str, Any]], description: Optional[str] = None,
+                          success: Optional[Condition] = None, start_url: Optional[str] = None,
+                          base_version: Optional[int] = None) -> dict:
+    """Save an edited workflow as a new draft. Steps reference the base version's steps with {"_from": index}
+    (element identity is inherited, never supplied) plus the editable fields; new steps carry no element snapshot."""
+    return engine().update_workflow(me(), name, steps, description, success, start_url, base_version)
+
+
 async def purge_old_data() -> dict:
     """Apply the retention policy now."""
     me().require("admin")
@@ -428,14 +470,18 @@ AGENT_TOOLS = [open_session, observe, act, instruct, read_text, extract_data, ne
 ADMIN_TOOLS = [decide_approval, publish_workflow, workflow_versions, delete_workflow, put_secret, list_secrets,
                delete_secret, set_site, list_sites, create_schedule, list_schedules, set_schedule_enabled,
                run_schedule_now, delete_schedule, list_audit, list_changes, page_versions, rollback_page, remote_control, check_page,
-               list_users, create_user, disable_user, rotate_user_key, purge_old_data]
+               list_users, create_user, disable_user, rotate_user_key, purge_old_data,
+               overview, system_info, search_runs, search_approvals, search_audit, get_page, update_workflow]
 TOOLS = AGENT_TOOLS
 BY_NAME = {f.__name__: f for f in AGENT_TOOLS}
 ADMIN_BY_NAME = {f.__name__: f for f in ADMIN_TOOLS}
 
 VIEWER_OK = {"list_sessions", "list_login_states", "list_pages", "get_page_model", "find_elements", "get_element",
              "list_workflows", "get_workflow", "get_run", "list_runs", "list_approvals", "list_files",
-             "get_workflow_script", "list_changes", "page_versions", "workflow_versions", "list_schedules"}
+             "get_workflow_script", "list_changes", "page_versions", "workflow_versions", "list_schedules",
+             "overview", "search_runs", "search_approvals", "get_page"}
+# console tools that operators may use too (everything else under /v1/admin needs the admin role)
+OPERATOR_OK = {"update_workflow"}
 
 
 # =============================================================================== schema helpers
@@ -482,7 +528,7 @@ def authorize(name: str):
     """Role gate per tool (fine-grained checks also happen in the engine).
     Admin tools need the admin role unless they are read-only listings: a new admin tool is closed by default."""
     p = me()
-    if name in ADMIN_BY_NAME and name not in VIEWER_OK:
+    if name in ADMIN_BY_NAME and name not in VIEWER_OK and name not in OPERATOR_OK:
         p.require("admin")
     elif name not in VIEWER_OK:
         p.require("operator")

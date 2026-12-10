@@ -426,6 +426,16 @@ def test_guard_redirects():
     op.close_session(session_id=s["session_id"])
     ok, msg = raises(lambda: op.open_session(url=SRV + "/admin"), contains="")
     check("N5 a session cannot open webmodel's own admin UI", ok and "403" in msg, msg)
+    # a site that refuses the browser must not look like an empty-but-fine page (seen on real sites behind a WAF)
+    s = op.open_session(url=DEMO + "/lab/blocked.html")
+    check("N6 a bot-protection refusal is reported to the agent", "whaleguard" in s.get("access_refused", "")
+          and "Do not retry" in s.get("warning", ""), {k: s.get(k) for k in ("access_refused", "warning")})
+    r = op.act(session_id=s["session_id"], steps=[{"action": "goto", "value": DEMO + "/lab/no-such-page.html"}])
+    check("N7 goto to a page the site answers with an HTTP error is a failed step", r["status"] == "failed"
+          and "HTTP 404" in r["steps"][0].get("error", "") and r["now"].get("http_status") == 404, r["steps"])
+    r = op.act(session_id=s["session_id"], steps=[{"action": "goto", "value": DEMO + "/lab/blocked.html"}])
+    check("N8 goto into a refusal page fails with the reason", r["status"] == "failed" and "refused this browser" in r["steps"][0].get("error", ""), r["steps"])
+    op.close_session(session_id=s["session_id"])
 
 
 # ------------------------------------------------------------------ W/R. workflow versions, run control
@@ -517,6 +527,47 @@ def test_data_extraction():
     op.close_session(session_id=s["session_id"])
 
 
+# ------------------------------------------------------------------ Y. patterns found on real websites
+def test_real_world_patterns():
+    s = op.open_session(url=DEMO + "/lab/forms.html")
+    sid = s["session_id"]
+    time.sleep(0.8)  # the modal ad appears
+    m = s["model"]
+    check("Y1 a control without a label takes the text next to it as its name", 'combobox "Dropdown List"' in m and 'textbox "City"' in m, m[-700:])
+    check("Y2 labels are not listed as separate clickable elements", m.count('"Name"') == 1
+          and 'generic-clickable "Name' not in m and 'generic-clickable "优先级"' not in m, m[-900:])
+    r = op.act(session_id=sid, steps=[{"action": "click", "target": "click here", "expect": {"text": "link clicked"}}])
+    check("Y3 a modal that closes with a plain text 'Close' is dismissed", r["ok"] and "Close" in json.dumps(r["steps"]), r["steps"])
+    r = op.act(session_id=sid, steps=[{"action": "select", "target": "Dropdown List", "value": "Option 2"},
+                                      {"action": "fill", "target": "Name", "value": "Test Passenger"},
+                                      {"action": "fill", "target": "City", "value": "Testville"},
+                                      {"action": "click", "target": "Save details", "expect": {"text": "saved Test Passenger / Testville"}}])
+    check("Y4 'fill Name' goes to the text box called Name, not 'Name on Card'", r["ok"], r["steps"])
+    m = op.observe(session_id=sid)["model"]
+    r = op.act(session_id=sid, steps=[{"action": "select", "target": "优先级", "value": "高", "expect": {"text": "priority 高"}}])
+    check("Y6 Element Plus 2 select (unclickable combobox input, named by its form item) works", 'combobox "优先级"' in m and r["ok"]
+          and r["seconds"] < 8, (r["steps"], r["seconds"]))
+    op.close_session(session_id=sid)
+    # a page with hundreds of links must not make every call slow
+    big = os.path.join(ROOT, "demo/lab/_big.html")
+    with open(big, "w", encoding="utf-8") as f:
+        f.write("<html><body><h1>big</h1>" + "".join(f'<p><a href="#x{i}">Article number {i} about topic {i % 7}</a> '
+                                                      f'<button type="button">Open {i}</button></p>' for i in range(190)) + "</body></html>")
+    try:
+        t0 = time.time()
+        s = op.open_session(url=DEMO + "/lab/_big.html")
+        first = time.time() - t0
+        t0 = time.time()
+        r = op.act(session_id=s["session_id"], steps=[{"action": "click", "target": "Open 150"}])
+        again = time.time() - t0
+        check("Y5 a 380-element page: first model under 20 s, later calls under 6 s", r["ok"] and first < 20 and again < 6,
+              f"first {first:.1f}s, next {again:.1f}s")
+        print(f"      (380 elements: first model {first:.1f}s, next call {again:.1f}s)")
+        op.close_session(session_id=s["session_id"])
+    finally:
+        os.remove(big)
+
+
 async def test_mcp():
     from mcp import ClientSession
     from mcp.client.streamable_http import streamable_http_client
@@ -563,7 +614,8 @@ if __name__ == "__main__":
     t0 = time.time()
     for fn in (test_auth, test_guard, test_shop_flow, test_runs, test_components, test_explore_safety,
                test_captcha_and_takeover, test_injection, test_heal_and_relogin, test_schedules_and_admin,
-               test_approval_hardening, test_guard_redirects, test_workflow_versions_and_runs, test_data_extraction):
+               test_approval_hardening, test_guard_redirects, test_workflow_versions_and_runs, test_data_extraction,
+               test_real_world_patterns):
         print(f"--- {fn.__name__}")
         try:
             fn()

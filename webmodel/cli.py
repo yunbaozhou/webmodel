@@ -9,6 +9,8 @@ Users / admin (works directly on the data directory)
   webmodel approve APPROVAL_ID [--note ...]  |  webmodel reject APPROVAL_ID [--note ...]
   webmodel secret set NAME [--tenant default]   (value read from stdin / prompt)
   webmodel purge
+  webmodel backup [DIR]            consistent snapshot of the data directory (database, login states, uploads,
+                                   page pictures) as one .tar.gz; safe while the service is running
 Local developer tools (no server)
   webmodel analyze URL -o page.kb.json | show page.kb.json | plan/do/run/codegen (see --help)
 """
@@ -93,9 +95,41 @@ def admin_main(argv) -> int:
             print("deleted" if db.delete_secret(a.tenant, a.name) else "no such secret")
         return 0
     if cmd == "purge":
-        _out(db.purge(settings().retention_days * 86400))
+        _out(db.purge(settings().retention_days * 86400, settings().audit_retention_days * 86400))
+        return 0
+    if cmd == "backup":
+        ap.add_argument("dest", nargs="?", default=".")
+        a = ap.parse_args(argv[1:])
+        print(backup(settings().data, a.dest))
         return 0
     return 2
+
+
+def backup(data, dest) -> str:
+    """Write <dest>/webmodel-backup-<time>.tar.gz. The database is copied with SQLite's online backup, so the service
+    may keep running. The vault key (secret.key) is deliberately NOT included: keep it somewhere else, otherwise a
+    stolen backup contains both the encrypted secrets and the key to them."""
+    import sqlite3
+    import tarfile
+    import tempfile
+    import time
+    from pathlib import Path
+    data, dest = Path(data), Path(dest)
+    dest.mkdir(parents=True, exist_ok=True)
+    out = dest / f"webmodel-backup-{time.strftime('%Y%m%d-%H%M%S')}.tar.gz"
+    with tempfile.TemporaryDirectory() as tmp:
+        snap = Path(tmp) / "webmodel.db"
+        src, dst = sqlite3.connect(str(data / "webmodel.db")), sqlite3.connect(str(snap))
+        with dst:
+            src.backup(dst)
+        src.close()
+        dst.close()
+        with tarfile.open(out, "w:gz") as tar:
+            tar.add(str(snap), arcname="webmodel.db")
+            for sub in ("states", "uploads", "page_shots"):
+                if (data / sub).exists():
+                    tar.add(str(data / sub), arcname=sub)
+    return str(out)
 
 
 def main(argv=None):
@@ -103,7 +137,7 @@ def main(argv=None):
     if argv and argv[0] == "serve":
         from .server import main as serve
         return serve(argv[1:])
-    if argv and argv[0] in ("user", "approve", "reject", "approvals", "secret", "purge"):
+    if argv and argv[0] in ("user", "approve", "reject", "approvals", "secret", "purge", "backup"):
         sys.exit(admin_main(argv))
 
     ap = argparse.ArgumentParser(prog="webmodel", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)

@@ -1,0 +1,31 @@
+# systemd unit for a team server (without Docker).
+#   sudo useradd --system --home /srv/webmodel --shell /usr/sbin/nologin webmodel
+#   sudo -u webmodel python3 -m venv /srv/webmodel/venv && sudo -u webmodel /srv/webmodel/venv/bin/pip install /path/to/webmodel
+#   sudo -u webmodel /srv/webmodel/venv/bin/playwright install chromium   (and: playwright install-deps chromium, as root)
+#   put the settings in /etc/webmodel.env (chmod 600), see OPERATIONS.md section 2
+#   sudo cp deploy/webmodel.service /etc/systemd/system/ && sudo systemctl enable --now webmodel
+[Unit]
+Description=webmodel - web operation service for AI agents
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=webmodel
+Group=webmodel
+EnvironmentFile=/etc/webmodel.env
+Environment=WM_DATA=/srv/webmodel/data WM_USE_BUNDLED=1
+ExecStart=/srv/webmodel/venv/bin/webmodel serve --host 127.0.0.1 --port 8800
+Restart=on-failure
+RestartSec=5
+# the browser needs shared memory and many processes
+LimitNOFILE=65536
+TasksMax=4096
+# hardening: the service only ever writes to its data directory
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/srv/webmodel/data
+
+[Install]
+WantedBy=multi-user.target
