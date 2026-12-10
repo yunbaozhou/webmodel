@@ -110,6 +110,20 @@
 | Element Plus 2 / Ant Design 新版下拉框點不開 | 點選擇框外層，不行再用鍵盤 | Y6，並在 element-plus.org 實測 |
 | 沒有備份工具和服務器部署文件 | `webmodel backup`；`deploy/`（systemd、Caddy、備份腳本）；CI 工作流 | unit `test_backup_*`；部署文件未實跑 |
 
+## 3.3：Windows 支持（2026-12-10）
+
+| 問題 | 實現 | 測試 |
+| --- | --- | --- |
+| Windows 上沒有啟動方式（只有 `.command` 和 bash） | `windows\*.bat` + 三個系統通用的 `webmodel/local.py`（`python -m webmodel local start/stop/status`） | `tests/test_local.py` L1–L10；CI 的 windows-install 任務實際執行 `.bat` |
+| `config.env` 只由 shell 腳本載入 | `local.py` 自己解析（記事本保存的 BOM、CRLF、引號、註釋都能讀） | L3、L11、L12 |
+| 找不到 Windows 上的瀏覽器 | `analyzer.browser_candidates`：Chrome（系統級 / 用戶級），其次 Edge | 單元 `test_browser_candidates_per_platform` |
+| `chmod 600` 在 Windows 上不保護密鑰文件 | `security.private_file`：Windows 用 `icacls` 只留當前賬號 | 單元 `test_private_file_and_vault_key`；CI 檢查 `keys.txt` 的訪問列表只有一個賬號 |
+| Windows 沒有時區庫，`WM_TZ` 報錯 | 依賴加 `tzdata`（僅 Windows）；未知時區退回本機時間並警告 | 單元 `test_unknown_time_zone_falls_back_to_local_time` |
+| 下載文件列表在 Windows 上是反斜杠路徑 | `list_files` 用 `as_posix()` | 單元 `test_listed_download_paths_use_forward_slashes` |
+| 重定向輸出按系統代碼頁編碼會報錯 | `cli._utf8_output`；啟動程序給子進程設 `PYTHONUTF8=1` | 只能在 Windows 上驗證（CI） |
+| 停止時按 pid 文件殺進程，進程號可能已被別的程序複用 | 先核對命令行確實是 `-m webmodel serve` / `-m http.server` 才結束 | L10 |
+| 測試入口只能在 bash 裡跑 | `tests/run_all.py`（`run_all.sh` 調用它） | 本身就是測試入口 |
+
 ## 已驗證的環境
 
 3.2 的 28 項單元 + 112 項集成 + 26 項管理台測試在兩個環境各通過一遍（2026-12-10）：Linux + Chrome 158 + Python 3.13（開發沙箱），
@@ -119,7 +133,12 @@
 the-internet.herokuapp.com 多種控件、維基百科表格、element-plus.org 下拉框，修復後全部通過。
 **攜程和 Trip.com 被對方的反爬網關拒絕（HTTP 432），查機票的測試沒有完成，也沒有嘗試繞過。**
 
+3.3 的 32 項單元 + 112 項集成 + 26 項管理台 + 12 項本機安裝測試在同樣兩個環境各通過一遍（2026-12-10）：Linux 開發沙箱（另外從乾淨的 git clone 再跑通一遍），以及這台 Mac（`運行測試.command`）。Mac 上第一遍暴露了一個只在相對路徑的解釋器下出現的測試入口問題，已修。
+
 ## 尚未驗證（如實說明）
+
+- **Windows（3.3 新增的全部內容）：還沒有在任何 Windows 機器上運行過**，包括 `.bat` 腳本、`icacls` 權限、Edge 瀏覽器、進程的啟動和結束。
+  驗證方式是 GitHub Actions 的 windows-latest（已配置，代碼推送後才會第一次運行）。在它通過之前，不要對外說「支持 Windows」。
 
 - **你們自己的業務系統**（組件庫、單點登錄、內網代理）：仍然是投產前最重要的一步。
 - 真實網站上的登錄、驗證碼接管、上傳下載、定時採集（需要帳號或會真的提交數據）。
