@@ -58,3 +58,19 @@ if r.get("approval"):
     print("\n5) 已保存工作流（草稿）:", json.dumps(w, ensure_ascii=False))
     print("→ 可以到管理台「工作流」查看步驟、導出腳本、發布。")
 wm.close_session(session_id=sid)
+
+print("\n6) 取數：打開航班列表，翻頁提取全部記錄，找出最便宜的一班")
+s = wm.open_session(url="http://127.0.0.1:8765/lab/flights.html")
+sid = s["session_id"]
+d = wm.extract_data(session_id=sid, pages=5, next_target="下一页", save_as="demo_flights")
+print(f"提取到 {d['count']} 條記錄（{d['pages']} 頁），數據集：{d.get('saved', {}).get('csv')}")
+priced = [(int(f[1:]), row["fields"]) for row in d["rows"] for f in row["fields"] if f.startswith("¥") and f[1:].isdigit()]
+if priced:
+    price, fields = min(priced)
+    print(f"最便宜：¥{price}  {' | '.join(fields[:5])}")
+n = wm.network_data(session_id=sid, url_contains="flights.json")
+if n["responses"]:
+    api = wm.network_data(session_id=sid, index=n["responses"][-1]["index"], path="data.flights")
+    best = min(api["data"], key=lambda f: f["price"])
+    print(f"接口數據核對：{api['count']} 條，最便宜 {best['airline']} {best['flight_no']} ¥{best['price']}")
+wm.close_session(session_id=sid)

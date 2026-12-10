@@ -110,11 +110,50 @@ def _resolve(host: str) -> list[str]:
     return ips
 
 
-def _host_allowed_explicitly(host: str, allowed: list[str]) -> bool:
-    for a in allowed:
+def _split_entry(entry: str) -> tuple[str, int | None]:
+    """'erp.corp.com' -> (host, None = any port); 'erp.corp.com:8443' -> (host, 8443); '[::1]:80' -> ('::1', 80)."""
+    e = entry.strip().lower()
+    if e.startswith("["):
+        h, _, rest = e[1:].partition("]")
+        return h, (int(rest[1:]) if rest.startswith(":") and rest[1:].isdigit() else None)
+    if e.count(":") == 1:
+        h, _, p = e.partition(":")
+        if p.isdigit():
+            return h, int(p)
+    return e, None
+
+
+def _host_allowed_explicitly(host: str, allowed: list[str], port: int | None = None) -> bool:
+    """Allowlist entries: host, *.domain, and either of them with :port (then only that port matches)."""
+    for raw in allowed:
+        a, aport = _split_entry(raw)
+        if aport is not None and port is not None and aport != port:
+            continue
         if a.startswith("*.") and (host.endswith(a[1:]) or host == a[2:]):
             return True
         if host == a or host.endswith("." + a):
+            return True
+    return False
+
+
+def _default_port(scheme: str) -> int:
+    return 443 if scheme in ("https", "wss") else 80
+
+
+def _is_self(host: str, port: int, ips: list[str] | None = None) -> bool:
+    """True when host:port is this webmodel service (its admin UI / API must not be driven through a session)."""
+    s = settings()
+    if s.allow_self or port != s.port:
+        return False
+    h = host.strip("[]")
+    if h in ("localhost", s.host.lower()):
+        return True
+    for ip in ([h] if _is_ip(h) else (ips or [])):
+        try:
+            a = ipaddress.ip_address(ip)
+        except ValueError:
+            continue
+        if a.is_loopback or a.is_unspecified or ip == s.host:
             return True
     return False
 
@@ -127,29 +166,62 @@ def _is_private(ip: str) -> bool:
     return a.is_private or a.is_loopback or a.is_link_local or a.is_reserved or a.is_multicast or a.is_unspecified
 
 
-def check_url(url: str, *, for_navigation: bool = True) -> None:
-    """Raise Blocked unless the URL may be loaded. Rules:
-    - only http(s) (plus data:/blob:/about: for sub-resources);
-    - if WM_ALLOWED_HOSTS is set, the host must match it;
-    - hosts resolving to private/loopback/link-local/metadata addresses are refused unless listed explicitly."""
+def check_host(host: str, port: int, *, relaxed: bool = False, ips: list[str] | None = None) -> None:
+    """The one policy decision, shared by check_url (request level) and the egress proxy (connection level).
+    relaxed=True is the 'public sub-resource' case: the allowlist is not required, internal addresses still are refused."""
     s = settings()
+    host = host.lower().strip("[]")
+    if not host:
+        raise Blocked("no host")
+    if _is_self(host, port, ips):
+        raise Blocked(f"{host}:{port} is the webmodel service itself; sessions may not open it")
+    explicit = _host_allowed_explicitly(host, s.allowed_hosts, port)
+    if s.allowed_hosts and not explicit and not relaxed:
+        shown = host if port in (80, 443) else f"{host}:{port}"
+        raise Blocked(f"host {shown} not in WM_ALLOWED_HOSTS")
+    if s.block_private and not explicit:
+        if ips is None:
+            ips = [host] if _is_ip(host) else _resolve(host)
+        if any(_is_private(ip) for ip in ips):
+            raise Blocked(f"host {host} resolves to a private/internal address; add it to WM_ALLOWED_HOSTS to allow")
+
+
+def check_url(url: str, *, for_navigation: bool = True, relaxed: bool = False) -> None:
+    """Raise Blocked unless the URL may be loaded. Rules:
+    - only http(s)/ws(s) (plus data:/blob:/about: for sub-resources);
+    - if WM_ALLOWED_HOSTS is set, host (and port, when the entry names one) must match it;
+    - hosts resolving to private/loopback/link-local/metadata addresses are refused unless listed explicitly;
+    - the webmodel service's own port is never reachable from a session."""
     parts = urlsplit(url)
     if parts.scheme in ("data", "blob", "about") and not for_navigation:
         return
     if parts.scheme in ("about",) and url == "about:blank":
         return
-    if parts.scheme not in ("http", "https"):
+    if parts.scheme not in ("http", "https") and not (parts.scheme in ("ws", "wss") and not for_navigation):
         raise Blocked(f"scheme {parts.scheme!r} not allowed")
     host = (parts.hostname or "").lower()
     if not host:
         raise Blocked("no host")
-    explicit = _host_allowed_explicitly(host, s.allowed_hosts)
-    if s.allowed_hosts and not explicit:
-        raise Blocked(f"host {host} not in WM_ALLOWED_HOSTS")
-    if s.block_private and not explicit:
-        ips = [host] if _is_ip(host) else _resolve(host)
-        if any(_is_private(ip) for ip in ips):
-            raise Blocked(f"host {host} resolves to a private/internal address; add it to WM_ALLOWED_HOSTS to allow")
+    try:
+        port = parts.port or _default_port(parts.scheme)
+    except ValueError:
+        raise Blocked("bad port") from None
+    check_host(host, port, relaxed=relaxed)
+
+
+async def resolve_async(host: str) -> list[str]:
+    """Non-blocking DNS for the request guard and the proxy; fills the same 60 s cache _resolve() uses."""
+    import asyncio
+    hit = _dns_cache.get(host)
+    if hit and time.time() - hit[0] < 60:
+        return hit[1]
+    try:
+        infos = await asyncio.get_running_loop().getaddrinfo(host, None)
+        ips = sorted({ai[4][0] for ai in infos})
+    except (socket.gaierror, OSError):
+        ips = []
+    _dns_cache[host] = (time.time(), ips)
+    return ips
 
 
 def _is_ip(h: str) -> bool:
@@ -163,16 +235,28 @@ def _is_ip(h: str) -> bool:
 async def install_guard(context, *, block_writes: bool = False, on_block=None):
     """Intercept every request of a browser context: enforce check_url; optionally abort
     non-GET requests (used while exploring so clicks cannot change server data)."""
-    decided: dict[str, str | None] = {}
+    decided: dict[tuple, str | None] = {}
+    public = settings().subresource_policy == "public"
 
     async def handler(route, request):
         url = request.url
         try:
             parts = urlsplit(url)
-            key = f"{parts.scheme}://{parts.hostname}"
+            relaxed = False
+            if public and request.method in ("GET", "HEAD", "OPTIONS"):
+                # read-only sub-resources (and iframes) of an allowed page may come from any public host;
+                # top-level navigations and every write request still need the allowlist
+                try:
+                    top_nav = request.is_navigation_request() and request.frame.parent_frame is None
+                except Exception:
+                    top_nav = True
+                relaxed = not top_nav
+            key = (parts.scheme, parts.hostname, parts.port, relaxed)
             if key not in decided:
                 try:
-                    check_url(url, for_navigation=False)
+                    if parts.hostname and not _is_ip(parts.hostname):
+                        await resolve_async(parts.hostname.lower())
+                    check_url(url, for_navigation=False, relaxed=relaxed)
                     decided[key] = None
                 except Blocked as e:
                     decided[key] = str(e)
@@ -278,28 +362,47 @@ def risky_regex() -> re.Pattern:
     return re.compile(RISKY + (("|" + extra) if extra else ""), re.I)
 
 
-def classify(action: str, el: dict | None) -> str:
+_SUBMIT_KEY = re.compile(r"(^|\+)(enter|numpadenter|return)$", re.I)
+# buttons whose own label says nothing: their risk is the risk of the dialog they confirm
+AFFIRMATIVE = re.compile(r"^\s*(确定|確定|是|是的|好|好的|ok|okay|yes|继续|繼續|continue|proceed|同意|agree|i agree|accept|"
+                         r"完成|done|finish|保存|儲存|save|应用|應用|apply|下一步|next)\s*$", re.I)
+_CLICKABLE_ROLES = ("button", "link", "menuitem", "tab", "option", "generic-clickable", "checkbox", "radio", "switch")
+
+
+def classify(action: str, el: dict | None, value: Any = None) -> str:
     """'read' | 'input' | 'write' | 'risky'.
     input: changes only the page (fill/select/check). write: may send data (submit, Enter).
-    risky: write whose label says delete/pay/submit/approve/send/..."""
-    if action in ("extract_text", "extract_table", "read", "assert_text", "wait", "wait_for", "scroll",
-                  "scroll_until", "hover", "goto", "back", "screenshot"):
+    risky: write whose label - or whose form's submit button, or whose dialog - says delete/pay/submit/approve/send/..."""
+    if action in ("extract_text", "extract_table", "extract_list", "read", "assert_text", "wait", "wait_for", "scroll",
+                  "scroll_until", "hover", "goto", "back", "reload", "screenshot"):
         return "read"
     if action in ("fill", "type", "select", "check", "uncheck", "set_value", "upload"):
         return "input"
+    rx = risky_regex()
+    if action == "press":
+        key = str(value or "")
+        if not _SUBMIT_KEY.search(key) and key.strip().lower() not in ("", "space"):
+            return "input"   # Tab, Escape, arrows ...: cannot submit anything
+        if not el:
+            return "write"   # the engine refines this with the focused element (Engine._act_locked)
+        if el.get("role") not in _CLICKABLE_ROLES:
+            # Enter inside a field submits its form: it is exactly as risky as that form's submit button
+            ctx = " ".join(str(el.get(k) or "") for k in ("form_submit", "dialog"))
+            return "risky" if rx.search(ctx) else "write"
+        action = "click"     # Enter/Space on a button is a click
     if not el:
-        return "write" if action == "press" else "input"
+        return "input"
     label = " ".join(str(el.get(k) or "") for k in ("name", "text", "label", "html_name", "html_id"))
     if action in ("click", "dblclick") and (el.get("haspopup") or el.get("expanded") in ("false", "true")) \
             and el.get("type") != "submit":
         return "input"  # opens a menu/dialog; the action inside it is classified on its own
-    if action in ("click", "dblclick", "press"):
-        if risky_regex().search(label):
+    if action in ("click", "dblclick"):
+        if rx.search(label):
             return "risky"
+        if el.get("dialog") and AFFIRMATIVE.match(str(el.get("name") or "")) and rx.search(str(el["dialog"])):
+            return "risky"  # "确定" inside "确定要删除全部记录吗？"
         if el.get("type") == "submit" or (el.get("tag") == "button" and el.get("in_form") and not el.get("type")):
-            return "write"
-        if action == "press":
-            return "write"
+            return "risky" if rx.search(str(el.get("form_submit") or "")) else "write"
         return "input"
     return "input"
 

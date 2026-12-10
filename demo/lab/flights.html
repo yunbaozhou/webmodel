@@ -1,0 +1,23 @@
+<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><title>机票查询</title>
+<style>body{font-family:sans-serif;max-width:860px;margin:30px auto}
+ nav a{margin-right:14px}.flight-card{border:1px solid #ccc;border-radius:6px;padding:10px 14px;margin:10px 0;display:flex;gap:24px;align-items:center}
+ .flight-card .price{margin-left:auto;font-weight:bold;color:#c40}.pager{margin:16px 0}</style></head><body>
+<nav><a href="#">首页</a><a href="#">机票</a><a href="#">酒店</a><a href="#">我的订单</a></nav>
+<h1>雅加达 → 洛杉矶</h1><p id="summary"></p>
+<div id="results"></div>
+<div class="pager"><button type="button" id="prev" onclick="go(-1)">上一页</button> <span id="pg"></span>
+  <button type="button" id="next" onclick="go(1)">下一页</button></div>
+<script>
+// results come from a JSON API and are rendered as cards (no <table>), five per page
+let all = [], page = 0; const SIZE = 5;
+function render(){ const el = document.getElementById('results'); el.innerHTML = '';
+  for (const f of all.slice(page*SIZE, page*SIZE+SIZE)) { const d = document.createElement('div'); d.className = 'flight-card';
+    d.innerHTML = `<div><b>${f.airline}</b><br><span class="no">${f.flight_no}</span></div><div>${f.depart} → ${f.arrive}<br><span>${f.stops === 0 ? '直飞' : '经停 '+f.stops+' 次 · '+f.via}</span></div><div>${f.duration}</div><div class="price">¥${f.price}</div><a href="flights.html#book-${f.flight_no}">预订</a>`;
+    el.appendChild(d); }
+  const pages = Math.ceil(all.length / SIZE);
+  document.getElementById('pg').textContent = `第 ${page+1} / ${pages} 页`;
+  document.getElementById('prev').disabled = page === 0; document.getElementById('next').disabled = page >= pages-1; }
+function go(d){ page += d; render(); }
+fetch('flights.json').then(r => r.json()).then(j => { all = j.data.flights;
+  document.getElementById('summary').textContent = `共 ${j.data.total} 个航班，${j.data.date} 出发`; render(); });
+</script></body></html>

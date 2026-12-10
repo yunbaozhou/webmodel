@@ -15,10 +15,22 @@ WM_ALLOWED_HOSTS=erp.mycorp.com,oa.mycorp.com webmodel serve --host 0.0.0.0 --po
 - 對外暴露時，請在前面加 TLS 反向代理（nginx / caddy），服務本身只提供 HTTP。
 - 管理台：`http://host:8800/admin`，用 admin key 登錄。
 
+### 團隊服務器部署（推薦形態）
+1. 一台只用來跑 webmodel 的 Linux 主機或容器（4 GB 內存起，見下面的容量估算），網絡上只放行到目標業務系統和必要的公網出口。
+2. `docker compose build`，在 `.env` 裡設置 `WM_ALLOWED_HOSTS`、`WM_SECRET_KEY`（生成方法見 docker-compose.yml 註釋，
+   **不要放在數據卷裡**）、`WM_TZ`、`WM_WEBHOOK_URL`。
+3. `docker compose run --rm webmodel webmodel user add <姓名> --role admin` 給每位審批人各建一個 admin；
+   每個 agent / 平台各建一個 operator。審批需要「申請人以外的 admin」，所以至少要有兩個身份。
+4. `docker compose up -d`，前面放 nginx / caddy 做 TLS，只把 443 對團隊開放；`/metrics` 接 Prometheus。
+5. 每天備份數據卷（見第 6 節）；升級前先備份，啟動時數據庫會自動遷移。
+
+注意：Docker 鏡像的構建在開發環境裡沒有條件實測，首次構建請留意 `playwright install --with-deps chromium` 這一步。
+
 ### 拓撲與容量
 - **單節點設計**：瀏覽器會話保存在進程內存裡，不能跨實例共享。需要更多容量時，可以縱向擴容（`WM_MAX_SESSIONS`、內存），或者按租戶 / 業務拆成多個實例，每個實例用各自的 `WM_DATA`。前面放負載均衡時，必須按 API key 做粘性路由。
 - 資源估算：每個會話約 150–300 MB 內存。8 個並發會話建議 4 GB 內存、2–4 核 CPU，Docker 需要 `shm_size: 1gb`。
-- 重啟後，進行中的會話和暫停中的運行會丟失（會話以 `unknown or expired session` 報錯，agent 需要重新打開）。頁面模型、工作流、運行記錄、審計日誌都在 SQLite 裡，不受影響。
+- 重啟後，進行中的會話和暫停中的運行會丟失（會話以 `unknown or expired session` 報錯，agent 需要重新打開）。服務啟動時會把上次沒跑完的運行標記為 `failed`（原因寫明「服務重啟」）、把懸空的審批單標記為 `expired`，不會留下永遠「運行中」的記錄。頁面模型、工作流、運行記錄、審計日誌都在 SQLite 裡，不受影響。
+- 同一個數據目錄只能有一個 HTTP 服務進程。stdio 模式的 MCP 進程可以和它共用數據目錄。
 
 ## 2. 配置（環境變量）
 
@@ -26,13 +38,18 @@ WM_ALLOWED_HOSTS=erp.mycorp.com,oa.mycorp.com webmodel serve --host 0.0.0.0 --po
 |---|---|---|
 | `WM_DATA` | `./wm_data` | 數據目錄：`webmodel.db`、`secret.key`、`traces/`、`shots/`、`states/`、`uploads/`、`downloads/` |
 | `WM_HOST` / `WM_PORT` | 127.0.0.1 / 8800 | 監聽地址 |
-| `WM_ALLOWED_HOSTS` | 空 | 允許訪問的域名，逗號分隔，支持 `*.corp.com`。**生產環境必設** |
+| `WM_ALLOWED_HOSTS` | 空 | 允許訪問的域名，逗號分隔，支持 `*.corp.com`，可以帶端口（`erp.corp.com:8443`、`127.0.0.1:8765`）；不帶端口表示任意端口。**生產環境必設** |
 | `WM_BLOCK_PRIVATE` | 1 | 禁止訪問內網、回環、雲元數據地址（白名單裡明確列出的除外） |
+| `WM_SUBRESOURCE_POLICY` | strict | `strict`：頁面發出的每個請求都必須在白名單裡（內部系統）。`public`：頁面本身的跳轉和所有寫請求必須在白名單裡，圖片、腳本、樣式、iframe 等只讀資源可以來自任意公網地址（訪問依賴 CDN 的公網網站時用）；內網地址在兩種模式下都被拒絕 |
+| `WM_EGRESS_PROXY` | 1 | 瀏覽器所有連接經過內置出口代理，在連接層再執行一遍網絡策略。設為 0 只在排查問題時用 |
+| `WM_UPSTREAM_PROXY` | 空 | 服務器需要經公司代理上網時填，如 `http://proxy.corp:3128`（出口代理會串到它後面） |
+| `WM_ALLOW_SELF` | 0 | 默認禁止會話打開 webmodel 自己的端口（管理台、API）。不要打開 |
 | `WM_APPROVAL_MODE` | risky | `off`：不審批；`risky`：刪除、支付、提交、審批、發送等需要審批；`writes`：所有提交類點擊都需要審批 |
 | `WM_RISKY_WORDS` | 空 | 追加高風險關鍵詞（正則片段），如 `结算\|核销` |
 | `WM_HEAL_MODE` | safe | `safe`：只讀和輸入類步驟自動修復，寫操作的修復要審批；`auto`：全部自動；`off`：不修復 |
 | `WM_DIALOG_POLICY` | dismiss | 瀏覽器 confirm/alert 的默認回應；步驟可以用 `"dialog":"accept"` 覆蓋 |
-| `WM_APPROVAL_TTL` | 3600 | 審批通過後的有效秒數 |
+| `WM_APPROVAL_TTL` | 3600 | 審批**批准之後**的有效秒數 |
+| `WM_APPROVAL_BIND` | form | 審批綁定審批人看到的表單內容：批准後頁面上的輸入值被改動，審批單作廢並重新申請。`off` 關閉（不建議） |
 | `WM_ALLOW_SELF_APPROVE` | 0 | 設為 1 時，允許申請人自己批准（不建議） |
 | `WM_MAX_SESSIONS` / `WM_MAX_SESSIONS_PER_USER` | 8 / 3 | 並發會話上限 |
 | `WM_IDLE_TIMEOUT` | 900 | 空閒會話回收秒數（暫停中的運行是 4 倍） |
@@ -41,7 +58,10 @@ WM_ALLOWED_HOSTS=erp.mycorp.com,oa.mycorp.com webmodel serve --host 0.0.0.0 --po
 | `WM_WORKERS` | 4 | 工作流並發運行數 |
 | `WM_RATE_LIMIT` | 240 | 每用戶每分鐘調用次數 |
 | `WM_TRACE` | on_failure | 保存 Playwright trace：`off` / `on_failure` / `always` |
-| `WM_RETENTION_DAYS` | 14 | 運行記錄、審計、截圖、trace、下載文件的保留天數 |
+| `WM_RETENTION_DAYS` | 14 | 運行記錄、審批單、截圖、trace、下載文件（含數據集）的保留天數 |
+| `WM_AUDIT_RETENTION_DAYS` | 180 | 審計日誌的保留天數（不會短於 `WM_RETENTION_DAYS`） |
+| `WM_MISFIRE_GRACE` | 300 | 定時任務晚於計劃時間多少秒以內還照常執行；超過就跳過這一次並發 `schedule_failed` 通知（服務停機、機器休眠後不會在奇怪的時間補跑）。設為 -1 表示總是補跑 |
+| `WM_NET_CAPTURE` / `WM_NET_CAPTURE_KB` | 1 / 512 | 每個會話保留最近 40 個接口 JSON 響應供 `network_data` 使用 / 單個響應的大小上限（KB） |
 | `WM_WEBHOOK_URL` | 空 | 事件通知（飛書、釘釘、企業微信機器人，或自己的接口） |
 | `WM_SECRET_KEY` | 自動生成 | 密鑰庫加密 key（Fernet）。**建議通過密鑰管理系統注入，不要和數據目錄放在一起** |
 | `WM_TZ` | 系統時區 | 定時任務時區，如 `Asia/Shanghai` |
@@ -57,9 +77,10 @@ WM_ALLOWED_HOSTS=erp.mycorp.com,oa.mycorp.com webmodel serve --host 0.0.0.0 --po
 | 威脅 | 措施 |
 |---|---|
 | 未授權調用 | 所有 `/v1`、`/mcp` 請求都需要 Bearer key（只存 SHA-256 哈希）；分 viewer / operator / admin 三種角色；數據按租戶隔離 |
-| Agent 給自己授權 | 管理工具（審批、發布、密鑰、審計、用戶）不出現在 agent 工具列表和 MCP 裡；申請人不能批准自己的申請 |
+| Agent 給自己授權 | 管理工具（審批、發布、密鑰、審計、用戶、遠程接管）不出現在 agent 工具列表和 MCP 裡，並且直接調用 `/v1/admin/*` 也必須是 admin 角色（新增的管理工具默認關閉）；申請人不能批准自己的申請 |
+| 繞過審批 | 風險分級不只看被點按鈕的文字：在表單裡按 Enter 按該表單提交按鈕的文字分級；彈窗裡的「確定 / OK / 是」按彈窗內容分級；審批單綁定當時的表單內容，批准後改值即作廢；按座標點擊（遠程接管）只有 admin 能用；自動關彈窗只點關閉/拒絕類按鈕 |
 | 會話劫持 | 會話 id 為 128 位隨機數，並綁定創建者；其他用戶訪問時報「不存在」 |
-| SSRF / 訪問內網 | 每個瀏覽器上下文的**每一個網絡請求**都經過檢查：域名白名單 + 內網和元數據地址封禁，跳轉、點擊鏈接、子資源全部覆蓋 |
+| SSRF / 訪問內網 | 兩道防線。請求層：每個瀏覽器上下文的每個請求都檢查白名單和內網封禁。連接層：瀏覽器只能經內置出口代理出網，代理對**每一個連接**（包括重定向的下一跳、WebSocket）再檢查一遍，並且對非白名單域名直接連到剛檢查過的那個 IP，堵住 DNS 重綁定。service worker 被禁用。會話不能打開 webmodel 自己的端口 |
 | 誤操作 | 高風險點擊需要人工審批（帶截圖）；confirm 對話框默認取消；探索時攔截所有非 GET 請求 |
 | 自動修復點錯 | safe 模式下寫操作的修復要審批；修復結果只在成功後寫回；保留舊定位器；頁面模型有版本，可回滾 |
 | 密碼洩露 | 密碼框自動識別成密鑰參數，永不落盤；密鑰庫用 Fernet 加密；返回結果、審計、運行記錄、截圖說明裡統一脫敏 |
@@ -67,9 +88,13 @@ WM_ALLOWED_HOSTS=erp.mycorp.com,oa.mycorp.com webmodel serve --host 0.0.0.0 --po
 | 濫用 | 每用戶限流；會話數和步驟數上限；審計日誌記錄每一步 |
 
 已知限制：
-- 瀏覽器 WebSocket 連接不經過請求攔截，需要在白名單域名內自行控制。
-- DNS 重綁定攻擊只能部分緩解（域名解析結果緩存 60 秒）。
-- 要完全隔離，請把服務部署在只能訪問目標系統的網段裡。
+- 風險分級是基於文字的啟發式判斷：只有圖標、沒有任何文字或無障礙名稱的危險按鈕識別不出來。對這類系統請用
+  `WM_APPROVAL_MODE=writes`，或用 `WM_RISKY_WORDS` 補充關鍵詞，並依靠發布流程審核工作流。
+- `public` 子資源策略下，被允許的頁面可以從任意公網地址加載只讀資源，這和普通瀏覽器訪問該網站時一樣；頁面跳轉和寫請求仍受白名單限制。
+- HTTPS 連接在出口代理裡只能看到域名和端口（看不到路徑），所以白名單的粒度是「域名 + 端口」。
+- 白名單裡明確列出的域名視為可信，不做內網地址檢查（這是允許訪問內部系統的方式）。
+- 要完全隔離，仍建議把服務部署在只能訪問目標系統的網段裡。
+- 訪問第三方公網網站時，請遵守對方的服務條款和訪問頻率限制；遇到驗證碼或人機驗證只會轉人工，不會嘗試繞過。
 
 ## 4. 日常操作
 
@@ -82,11 +107,14 @@ WM_ALLOWED_HOSTS=erp.mycorp.com,oa.mycorp.com webmodel serve --host 0.0.0.0 --po
 | 登錄過期 | 先錄一個登錄工作流並發布，再在「密鑰/站點」為域名配置自動重新登錄（密碼用 `{{secret:名稱}}`） |
 | 頁面改版 | 給關鍵頁面建 `monitor` 定時任務；收到 `page_changed` 後查看「頁面變更」，必要時重新 `analyze_page` |
 | 排查失敗 | 「運行記錄」→ 詳情 → 下載 Trace，用 `npx playwright show-trace x.zip` 逐步回放 |
-| 輪換 key | `webmodel user rotate <user_id>`；停用：`webmodel user disable <user_id>` |
+| 輪換 key | `webmodel user rotate <user_id>`，或管理工具 `rotate_user_key`；停用：`webmodel user disable <user_id>` |
+| 取消運行 | 管理台「運行記錄」→「取消」，或 `cancel_run(run_id)`：正在執行的運行會被真正中斷並關閉瀏覽器會話（發起人或 admin） |
+| 取數 | agent 調用 `extract_data` / `network_data`；數據集在 `wm_data/downloads/<租戶>/datasets/`，也可經 `GET /v1/files/downloads/datasets/<名稱>.csv` 下載 |
+| 新版工作流上線 | agent 保存只產生草稿，已發布版本繼續生效；管理台「工作流」會顯示「草稿 vN 待發布」，核對後點「發布 vN」 |
 
 ## 5. 監控與告警
 
-- `GET /health`：瀏覽器狀態、會話數、暫停中的運行數（不需要鑑權，給負載均衡和容器健康檢查用）
+- `GET /health`：瀏覽器狀態、會話數、暫停中和執行中的運行數、出口代理是否啟用、版本（不需要鑑權，給負載均衡和容器健康檢查用）
 - `GET /metrics`（admin，Prometheus 格式）：`webmodel_steps_total{status,action}`、`webmodel_runs_total{status}`、`webmodel_heals_total`、`webmodel_approvals_requested_total`、`webmodel_requests_blocked_total`、`webmodel_browser_restarts_total`、`webmodel_rate_limited_total`、`webmodel_act_seconds`、`webmodel_run_seconds`、`webmodel_sessions_open`
 - 建議告警：運行失敗率 > 10%；`browser_restarts` 增加；審批積壓超過 30 分鐘；`requests_blocked` 突增（可能是被誘導訪問外部站點）
 - Webhook 事件：`approval_requested`、`needs_human`、`run_failed`、`page_changed`、`schedule_failed`
@@ -94,11 +122,13 @@ WM_ALLOWED_HOSTS=erp.mycorp.com,oa.mycorp.com webmodel serve --host 0.0.0.0 --po
 ## 6. 備份與升級
 
 - 備份：`sqlite3 $WM_DATA/webmodel.db ".backup backup.db"`，再加上 `states/`、`uploads/`。`WM_SECRET_KEY` 另行保管，丟失後密鑰庫無法解密。
-- 升級：停服務 → 備份 → 更新代碼或鏡像 → 啟動（表結構用 `CREATE TABLE IF NOT EXISTS`，兼容舊數據）。
+- 升級：停服務 → 備份 → 更新代碼或鏡像 → 啟動。數據庫在啟動時自動遷移（只向前，`PRAGMA user_version` 記錄層級）；3.0 的數據庫可以直接被 3.1 打開，已發布的工作流保持已發布。降級前請用備份恢復。
 - 清理：自動按 `WM_RETENTION_DAYS` 清理；手動清理用 `webmodel purge` 或管理工具 `purge_old_data`。
 
 ## 7. 測試
 
 ```bash
-bash tests/run_all.sh    # 單元測試 + 生產集成測試（自動起演示站和服務）
+bash tests/run_all.sh    # 單元測試（26 項）+ 生產集成測試（103 項），自動起演示站和服務
 ```
+測試使用獨立端口（18800 / 18765 / 18766，可用 `PORT`、`DEMO_PORT`、`AUX_PORT` 覆蓋）和臨時數據目錄，
+不會碰正在運行的服務和它的數據。macOS 上可以直接雙擊 `運行測試.command`。

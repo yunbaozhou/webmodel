@@ -7,13 +7,19 @@ services:
     ports:
       - "127.0.0.1:8800:8800"        # put a TLS reverse proxy (nginx/caddy) in front for remote access
     environment:
-      WM_ALLOWED_HOSTS: ${WM_ALLOWED_HOSTS:?set WM_ALLOWED_HOSTS, e.g. erp.mycorp.com,oa.mycorp.com}
+      WM_ALLOWED_HOSTS: ${WM_ALLOWED_HOSTS:?set WM_ALLOWED_HOSTS, e.g. erp.mycorp.com,oa.mycorp.com:8443}
+      WM_SUBRESOURCE_POLICY: ${WM_SUBRESOURCE_POLICY:-strict}   # public: let allowed pages load assets from public CDNs
+      WM_UPSTREAM_PROXY: ${WM_UPSTREAM_PROXY:-}                 # corporate proxy, e.g. http://proxy.corp:3128
+      WM_AUDIT_RETENTION_DAYS: ${WM_AUDIT_RETENTION_DAYS:-180}
       WM_APPROVAL_MODE: ${WM_APPROVAL_MODE:-risky}
       WM_HEAL_MODE: ${WM_HEAL_MODE:-safe}
       WM_MAX_SESSIONS: ${WM_MAX_SESSIONS:-8}
       WM_WORKERS: ${WM_WORKERS:-4}
       WM_WEBHOOK_URL: ${WM_WEBHOOK_URL:-}
-      WM_SECRET_KEY: ${WM_SECRET_KEY:-}          # recommended: keep the vault key outside the data volume
+      # vault key. Recommended: generate one and keep it OUTSIDE the data volume (secret manager / .env not in backups):
+      #   python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+      # If empty, a key file is created inside the data volume (data + key then travel together).
+      WM_SECRET_KEY: ${WM_SECRET_KEY:-}
       WM_TZ: ${WM_TZ:-Asia/Shanghai}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}

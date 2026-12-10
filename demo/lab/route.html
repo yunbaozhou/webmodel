@@ -1,0 +1,13 @@
+<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><title>老系统</title></head>
+<body style="font-family:sans-serif;max-width:820px;margin:30px auto">
+<h1 id="h"></h1><div id="body"></div><p id="out" role="status"></p>
+<script>
+// one URL path, the query string decides which page this is (main.do?method=list style)
+const m = new URLSearchParams(location.search).get('method') || 'list';
+const out = t => document.getElementById('out').textContent = t;
+document.title = '老系统 - ' + m;
+document.getElementById('h').textContent = m === 'edit' ? '编辑订单' : '订单列表';
+document.getElementById('body').innerHTML = m === 'edit'
+  ? '<label for="oname">订单名称</label> <input id="oname"> <button type="button" onclick="out(\'已保存修改\')">保存修改</button> <a href="route.html?method=list">返回</a>'
+  : '<button type="button" onclick="out(\'新建\')">新建订单</button> <a href="route.html?method=edit&id=7">编辑第 7 单</a>';
+</script></body></html>

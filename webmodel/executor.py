@@ -20,7 +20,7 @@ from .analyzer import extract_page, settle
 
 ACTIONS = {"click", "dblclick", "hover", "fill", "type", "select", "check", "uncheck", "press", "set_value",
            "upload", "download", "goto", "back", "reload", "wait", "wait_for", "scroll", "scroll_until",
-           "extract_text", "extract_table", "assert_text"}
+           "extract_text", "extract_table", "extract_list", "assert_text"}
 
 # --------------------------------------------------------------------------- errors
 class StepError(RuntimeError):
@@ -82,14 +82,74 @@ async def looks_like_login(page) -> bool:
         return False
 
 
+# --------------------------------------------------------------------------- form state (approval binding)
+_FORM_JS = r"""() => {
+  const out = [];
+  const vis = el => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+  const t = s => (s || '').replace(/\s+/g, ' ').trim();
+  const lab = el => t((el.labels && el.labels[0] && el.labels[0].innerText) || el.getAttribute('aria-label') ||
+                      el.getAttribute('placeholder') || el.getAttribute('name') || el.id || el.tagName.toLowerCase()).slice(0, 60);
+  for (const el of document.querySelectorAll('input,select,textarea,[contenteditable=""],[contenteditable=true],[role=combobox],[role=switch],[aria-checked]')) {
+    if (out.length >= 300) break;
+    const tag = el.tagName.toLowerCase(), type = (el.getAttribute('type') || '').toLowerCase();
+    if (type === 'hidden' || !vis(el)) continue;
+    let kind = type || tag, v;
+    if (tag === 'select') v = [...el.selectedOptions].map(o => t(o.textContent)).join(',');
+    else if (type === 'checkbox' || type === 'radio') v = el.checked ? 'on' : '';
+    else if (type === 'file') v = [...(el.files || [])].map(f => f.name).join(',');
+    else if (tag === 'input' || tag === 'textarea') v = el.value || '';
+    else if (el.hasAttribute('aria-checked')) { kind = 'switch'; v = el.getAttribute('aria-checked') === 'true' ? 'on' : ''; }
+    else { kind = el.getAttribute('role') || 'text'; v = t(el.innerText).slice(0, 200); }
+    out.push([lab(el), kind, String(v).slice(0, 500)]);
+  }
+  return out;
+}"""
+
+_FOCUS_JS = r"""() => {
+  const t = s => (s || '').replace(/\s+/g, ' ').trim();
+  const el = document.activeElement;
+  if (!el || el === document.body) return '';
+  const parts = [t(el.innerText || el.value || '').slice(0, 60)];
+  const form = el.closest('form');
+  if (form) {
+    const sb = form.querySelector('button[type=submit],input[type=submit],input[type=image],button:not([type])');
+    if (sb) parts.push(t(sb.innerText || sb.value || sb.getAttribute('aria-label')).slice(0, 60));
+  }
+  const dlg = el.closest('[role=dialog],[role=alertdialog],[aria-modal=true],dialog,.modal,.el-dialog,.el-message-box,.ant-modal');
+  if (dlg) parts.push(t(dlg.innerText).slice(0, 160));
+  return (el.tagName === 'BUTTON' || el.getAttribute('role') === 'button' || form || dlg) ? parts.join(' | ') : '';
+}"""
+
+
+async def form_state(page) -> list[list[str]]:
+    """[label, kind, value] of every visible control in every frame: what the page would submit right now."""
+    out: list[list[str]] = []
+    for frame in page.frames:
+        try:
+            out.extend(await frame.evaluate(_FORM_JS))
+        except Exception:
+            continue
+    return out
+
+
+async def focus_context(page) -> str:
+    """Text that tells how risky pressing Enter is right now: focused button, its form's submit label, its dialog."""
+    try:
+        return await page.evaluate(_FOCUS_JS)
+    except Exception:
+        return ""
+
+
 # --------------------------------------------------------------------------- overlays
 _OVERLAY_SEL = ("[role=dialog]:visible, [role=alertdialog]:visible, [aria-modal=true]:visible, .modal.show:visible, "
                 ".el-dialog__wrapper:visible, .el-message-box__wrapper:visible, .ant-modal-wrap:visible, "
                 "[class*=cookie]:visible, [id*=cookie]:visible, [class*=consent]:visible, [id*=consent]:visible, "
                 "[class*=popup]:visible, [class*=notice-modal]:visible")
-_CLOSE_NAMES = re.compile(r"^(关闭|關閉|×|✕|✖|x|close|我知道了|知道了|好的|稍后|稍後|以后再说|以後再說|跳过|跳過|skip|not now|"
-                          r"no thanks|拒绝|拒絕|reject all|decline|仅必要|僅必要|necessary only|只接受必要|取消|cancel|"
-                          r"accept all|接受全部|同意|ok|got it)$", re.I)
+# Closing an unexpected popup must never *agree* to anything: no "同意", "OK", "accept all", "确定" here.
+# A popup that only offers such a button is left alone and the step fails with a clear error instead.
+_CLOSE_NAMES = re.compile(r"^(关闭|關閉|×|✕|✖|x|close|dismiss|我知道了|知道了|稍后|稍後|以后再说|以後再說|跳过|跳過|skip|not now|"
+                          r"no thanks|拒绝|拒絕|全部拒绝|全部拒絕|reject|reject all|decline|仅必要|僅必要|necessary only|"
+                          r"只接受必要|取消|cancel|got it)$", re.I)
 
 
 async def dismiss_overlays(page, protect_text: list[str] | None = None, log: Callable = print) -> list[str]:
@@ -344,6 +404,114 @@ _TABLE_JS = """(t) => {
 }"""
 
 
+# Repeated records that are not a <table>: search results, product cards, flight lists. Finds the group of sibling
+# elements that look alike and carry the most text, and returns one record per item.
+_LIST_JS = r"""([root, maxItems, like]) => {
+  const R = root || document.body;
+  const vis = el => { const r = el.getBoundingClientRect(); return r.width > 1 && r.height > 1; };
+  const clean = s => (s || '').replace(/[ \t\u00a0]+/g, ' ').trim();
+  const sig = el => el.tagName + '|' + [...el.classList].filter(c => !/\d{3,}|active|selected|hover|current|first|last|odd|even|open/i.test(c)).sort().join('.');
+  let best = null, bestScore = 0;
+  const parents = [R, ...R.querySelectorAll('*')];
+  if (like && like.item) {
+    // a list seen before (page 1 of the same results): take the same kind of items even if only one or two are left
+    for (const parent of parents) {
+      if (sig(parent) !== like.parent) continue;
+      const g = [...parent.children].filter(k => vis(k) && sig(k) === like.item && (k.innerText || '').trim());
+      if (g.length > (best ? best.length : 0)) best = g;
+    }
+  }
+  if (!best) for (const parent of parents) {
+    const kids = parent.children;
+    if (!kids || kids.length < 3) continue;
+    const groups = new Map();
+    for (const k of kids) {
+      if (/^(SCRIPT|STYLE|TEMPLATE|OPTION|BR|HR)$/.test(k.tagName) || !vis(k)) continue;
+      const s = sig(k);
+      if (!groups.has(s)) groups.set(s, []);
+      groups.get(s).push(k);
+    }
+    for (const g of groups.values()) {
+      if (g.length < 3) continue;
+      let chars = 0, lines = 0;
+      for (const k of g) { const tx = (k.innerText || '').trim(); chars += Math.min(tx.length, 600); lines += tx.split('\n').filter(x => x.trim()).length; }
+      const avg = chars / g.length, avgLines = lines / g.length;
+      if (avg < 6) continue;
+      // many alike siblings with several text lines each = records; nav bars (short, one line) score low
+      const score = g.length * avg * (avgLines >= 2 ? 2 : 1) * (g[0].tagName === 'TR' ? 1.5 : 1);
+      if (score > bestScore) { best = g; bestScore = score; }
+    }
+  }
+  if (!best) return {kind: 'none', items: []};
+  const shape = {item: sig(best[0]), parent: sig(best[0].parentElement)};
+  if (best[0].tagName === 'TR') {
+    const tbl = best[0].closest('table');
+    const rows = [...tbl.querySelectorAll('tr')].map(r => [...r.querySelectorAll('th,td')].map(c => clean(c.innerText)));
+    return {kind: 'table', like: shape, rows: rows.filter(r => r.some(c => c)).slice(0, maxItems + 1)};
+  }
+  const items = [];
+  for (const k of best.slice(0, maxItems)) {
+    const fields = (k.innerText || '').split('\n').map(clean).filter(Boolean).slice(0, 40).map(x => x.slice(0, 300));
+    if (!fields.length) continue;
+    const links = [...new Set([...k.querySelectorAll('a[href]')].map(a => a.href).filter(h => /^https?:/.test(h)))].slice(0, 5);
+    const rec = {fields};
+    if (links.length) rec.links = links;
+    items.push(rec);
+  }
+  return {kind: 'list', like: shape, total: best.length, items};
+}"""
+
+_BIGGEST_TABLE_JS = r"""() => {
+  let best = null, n = 0;
+  for (const t of document.querySelectorAll('table,[role=table],[role=grid]')) {
+    const r = t.getBoundingClientRect();
+    if (r.width < 1 || r.height < 1) continue;
+    const c = t.querySelectorAll('tr,[role=row]').length;
+    if (c > n) { best = t; n = c; }
+  }
+  return best;
+}"""
+
+
+def _rows_to_records(rows: list[list[str]]) -> list:
+    rows = [r for r in rows if any(c for c in r)]
+    if len(rows) >= 2 and len(set(rows[0])) == len(rows[0]) and all(rows[0]):
+        head = rows[0]
+        return [dict(zip(head, r)) for r in rows[1:] if len(r) == len(head)] or rows
+    return rows
+
+
+async def detect_list(page, loc=None, max_items: int = 200, like: dict | None = None) -> dict:
+    """{"kind": list|table|none, "like": shape of the items, "items"/"rows": ...} for the main repeated structure."""
+    best: dict = {"kind": "none", "items": []}
+    if loc is not None:
+        best = await loc.evaluate("(el, a) => (" + _LIST_JS + ")([el, a[0], a[1]])", [max_items, like])
+    else:
+        size = -1
+        for frame in page.frames:  # result lists often live in an iframe
+            try:
+                got = await frame.evaluate(_LIST_JS, [None, max_items, like])
+            except Exception:
+                continue
+            n = sum(len(" ".join(i.get("fields", []))) for i in got.get("items", [])) + \
+                sum(len(" ".join(r)) for r in got.get("rows", []))
+            if n > size:
+                best, size = got, n
+    return best
+
+
+async def extract_list(page, loc=None, value: Any = None) -> list:
+    """Records of the main repeated structure (inside `loc`, or on the whole page). Tables come back as
+    header-keyed dicts, other lists as {"fields": [text lines], "links": [...]}.
+    value: max items, or {"max": n, "like": shape} to follow a list whose shape is already known."""
+    like = value.get("like") if isinstance(value, dict) else None
+    n = (value.get("max") if isinstance(value, dict) else value) or 200
+    best = await detect_list(page, loc, max(1, min(int(n), 1000)), like)
+    if best.get("kind") == "table":
+        return _rows_to_records(best.get("rows", []))
+    return best.get("items", [])
+
+
 async def do_action(page, step: dict, loc, el: dict | None, *, timeout_ms: int, files: dict) -> Any:
     a, v = step["action"], step.get("value")
     if a == "click":
@@ -405,6 +573,8 @@ async def do_action(page, step: dict, loc, el: dict | None, *, timeout_ms: int, 
             head = rows[0]
             return [dict(zip(head, r)) for r in rows[1:] if len(r) == len(head)] or rows
         return rows
+    elif a == "extract_list":
+        return await extract_list(page, loc, v)
     else:
         raise StepError(f"unsupported action {a}")
     return None
@@ -440,28 +610,47 @@ async def page_action(page, step: dict, *, timeout_ms: int) -> Any:
         raise StepError(f"text {v!r} not found after scrolling")
     elif a == "extract_text":
         return (await page.inner_text("body"))[:20000]
+    elif a == "extract_list":
+        return await extract_list(page, None, v)
+    elif a == "extract_table":
+        h = await page.evaluate_handle(_BIGGEST_TABLE_JS)
+        el = h.as_element()
+        if el is None:
+            raise StepError("no table on this page; use extract_list for card/list layouts")
+        return _rows_to_records(await el.evaluate(_TABLE_JS))
     else:
         raise StepError(f"action {a} needs an element")
     return None
 
 
 def find_by_text(kb: dict[str, Any], query: str, prefer: list[str] | None = None) -> str | None:
-    """Free-text target ('登录', 'search box') -> element id; prefers currently visible ids."""
+    """Free-text target ('登录', 'search box') -> element id; prefers currently visible ids.
+
+    Exact and containing matches win. Mere similarity only counts for longer labels (>= 4 characters, ratio >= 0.8):
+    two short labels that share a character ("提交" / "提示", "确认" / "确定") are different buttons, and clicking the
+    wrong one is worse than reporting that the target was not found."""
     q = query.lower().strip()
+    if not q:
+        return None
     prefer_set = set(prefer or [])
     best, score = None, 0.0
     for eid, el in kb["elements"].items():
-        hay = [(el.get(k) or "").lower() for k in ("name", "label", "placeholder", "text", "html_name", "html_id")]
-        n = hay[0]
-        s = max((difflib.SequenceMatcher(None, q, h).ratio() for h in hay if h), default=0)
-        if q and any(q == h for h in hay if h):
-            s += 1.0
-        elif q and any(q in h for h in hay if h):
-            s += 0.5
-        if q and n and n in q:
-            s += 0.3
-        if eid in prefer_set:
+        hay = [h for h in ((el.get(k) or "").lower().strip() for k in
+                           ("name", "label", "placeholder", "text", "html_name", "html_id")) if h]
+        if not hay:
+            continue
+        n = (el.get("name") or "").lower().strip()
+        if any(q == h for h in hay):
+            s = 2.0
+        elif len(q) >= 2 and any(q in h for h in hay):
+            s = 1.2 + 0.3 * max(len(q) / len(h) for h in hay if q in h)   # the tighter the containment the better
+        elif len(n) >= 2 and n in q and len(n) >= len(q) / 2:
+            s = 1.0                                                        # "search box" -> element named "search"
+        else:
+            r = max(difflib.SequenceMatcher(None, q, h).ratio() for h in hay)
+            s = r if (len(q) >= 4 and r >= 0.8) else 0.0
+        if s and eid in prefer_set:
             s += 0.4
         if s > score:
             best, score = eid, s
-    return best if score >= 0.75 else None
+    return best if score >= 0.8 else None

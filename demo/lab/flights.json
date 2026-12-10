@@ -1,0 +1,156 @@
+{
+ "code": 0,
+ "msg": "ok",
+ "data": {
+  "total": 12,
+  "date": "2027-01-15",
+  "from": "CGK",
+  "to": "LAX",
+  "flights": [
+   {
+    "airline": "新加坡航空",
+    "flight_no": "SQ950",
+    "depart": "06:00",
+    "arrive": "14:00+1",
+    "stops": 2,
+    "via": "新加坡",
+    "duration": "21小时0分",
+    "price": 6820,
+    "currency": "CNY",
+    "cabin": "经济舱"
+   },
+   {
+    "airline": "国泰航空",
+    "flight_no": "CX957",
+    "depart": "07:25",
+    "arrive": "17:35+1",
+    "stops": 1,
+    "via": "香港",
+    "duration": "22小时10分",
+    "price": 5930,
+    "currency": "CNY",
+    "cabin": "经济舱"
+   },
+   {
+    "airline": "全日空",
+    "flight_no": "NH964",
+    "depart": "08:50",
+    "arrive": "20:10+1",
+    "stops": 1,
+    "via": "东京",
+    "duration": "23小时20分",
+    "price": 7410,
+    "currency": "CNY",
+    "cabin": "经济舱"
+   },
+   {
+    "airline": "长荣航空",
+    "flight_no": "BR971",
+    "depart": "09:15",
+    "arrive": "23:45+1",
+    "stops": 1,
+    "via": "台北",
+    "duration": "24小时30分",
+    "price": 5480,
+    "currency": "CNY",
+    "cabin": "经济舱"
+   },
+   {
+    "airline": "大韩航空",
+    "flight_no": "KE978",
+    "depart": "10:40",
+    "arrive": "02:20+1",
+    "stops": 2,
+    "via": "首尔",
+    "duration": "25小时40分",
+    "price": 6150,
+    "currency": "CNY",
+    "cabin": "经济舱"
+   },
+   {
+    "airline": "阿联酋航空",
+    "flight_no": "EK985",
+    "depart": "11:05",
+    "arrive": "05:55+1",
+    "stops": 1,
+    "via": "迪拜",
+    "duration": "26小时50分",
+    "price": 8890,
+    "currency": "CNY",
+    "cabin": "经济舱"
+   },
+   {
+    "airline": "卡塔尔航空",
+    "flight_no": "QR992",
+    "depart": "12:30",
+    "arrive": "08:30+1",
+    "stops": 1,
+    "via": "多哈",
+    "duration": "27小时0分",
+    "price": 9120,
+    "currency": "CNY",
+    "cabin": "经济舱"
+   },
+   {
+    "airline": "菲律宾航空",
+    "flight_no": "PR999",
+    "depart": "13:55",
+    "arrive": "11:05+1",
+    "stops": 1,
+    "via": "马尼拉",
+    "duration": "28小时10分",
+    "price": 4975,
+    "currency": "CNY",
+    "cabin": "经济舱"
+   },
+   {
+    "airline": "中华航空",
+    "flight_no": "CI1006",
+    "depart": "14:20",
+    "arrive": "14:40+1",
+    "stops": 2,
+    "via": "台北",
+    "duration": "29小时20分",
+    "price": 5660,
+    "currency": "CNY",
+    "cabin": "经济舱"
+   },
+   {
+    "airline": "日本航空",
+    "flight_no": "JL1013",
+    "depart": "15:45",
+    "arrive": "17:15+1",
+    "stops": 1,
+    "via": "东京",
+    "duration": "21小时30分",
+    "price": 7780,
+    "currency": "CNY",
+    "cabin": "经济舱"
+   },
+   {
+    "airline": "达美航空",
+    "flight_no": "DL1020",
+    "depart": "16:10",
+    "arrive": "20:50+1",
+    "stops": 1,
+    "via": "首尔",
+    "duration": "22小时40分",
+    "price": 8340,
+    "currency": "CNY",
+    "cabin": "经济舱"
+   },
+   {
+    "airline": "土耳其航空",
+    "flight_no": "TK1027",
+    "depart": "17:35",
+    "arrive": "23:25+1",
+    "stops": 1,
+    "via": "伊斯坦布尔",
+    "duration": "23小时50分",
+    "price": 10250,
+    "currency": "CNY",
+    "cabin": "经济舱"
+   }
+  ]
+ }
+}

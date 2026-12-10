@@ -292,7 +292,7 @@ def test_heal_and_relogin():
         check("K2 approved heal applied, run succeeds", r2["status"] == "succeeded", r2.get("steps"))
         r3 = op.run_workflow(name="login", params={"account": "dave", "pwd": "secret:shop_pw"})
         check("K3 healed locator persisted (next run needs no approval)", r3["status"] == "succeeded", r3.get("steps"))
-        pv = admin.admin("page_versions", page_id="127.0.0.1:8765/shop/login.html")
+        pv = admin.admin("page_versions", page_id=DEMO.split("://")[1] + "/shop/login.html")
         check("K4 page model version history", len(pv) >= 2 and any("heal" in (v["reason"] or "") for v in pv), pv[:3])
     finally:
         open(path, "w", encoding="utf-8").write(orig)
@@ -319,6 +319,204 @@ def test_schedules_and_admin():
     check("U1 admin UI served", httpx.get(SRV + "/admin").status_code == 200)
 
 
+# ------------------------------------------------------------------ S. approval cannot be side-stepped
+def test_approval_hardening():
+    s = op.open_session(url=DEMO + "/lab/captcha.html")
+    ok, msg = raises(lambda: op.admin("remote_control", session_id=s["session_id"], op="click", x=10, y=10), contains="403")
+    check("S1 operator cannot use remote_control (raw clicks skip risk checks)", ok, msg)
+    op.close_session(session_id=s["session_id"])
+    ok1, m1 = raises(lambda: op.admin("check_page", url=DEMO + "/shop/login.html"), contains="403")
+    ok2, m2 = raises(lambda: op.admin("list_sites"), contains="403")
+    check("S2 admin tools are closed to operators by default", ok1 and ok2, (m1, m2))
+
+    s = op.open_session(url=DEMO + "/lab/risk.html")
+    sid = s["session_id"]
+    r = op.act(session_id=sid, steps=[{"action": "fill", "target": "收货备注", "value": "放门口"},
+                                      {"action": "press", "target": "收货备注", "value": "Enter"}])
+    check("S3 Enter in a form whose button says 提交 needs approval", r["status"] == "needs_approval"
+          and "订单已提交" not in op.read_text(session_id=sid)["text"], r["steps"])
+    r = op.act(session_id=sid, steps=[{"action": "fill", "target": "关键词", "value": "键盘"},
+                                      {"action": "press", "target": "关键词", "value": "Enter", "expect": {"text": "搜索：键盘"}}])
+    check("S4 Enter in a search form runs without approval", r["ok"], r["steps"])
+    r = op.act(session_id=sid, steps=[{"action": "fill", "target": "收货备注", "value": "x"},
+                                      {"action": "press", "value": "Enter"}])
+    check("S5 element-less Enter is judged by the focused field's form", r["status"] == "needs_approval", r["steps"])
+    op.observe(session_id=sid, explore=True)
+    r = op.act(session_id=sid, steps=[{"action": "click", "target": "确定"}])
+    check("S6 bare 确定 inside a delete dialog needs approval", r["status"] == "needs_approval"
+          and "已删除" not in op.read_text(session_id=sid)["text"], r["steps"])
+    op.close_session(session_id=sid)
+
+    # an approval covers the form the approver saw
+    s = op.open_session(url=DEMO + "/lab/risk.html")
+    sid = s["session_id"]
+    r = op.act(session_id=sid, steps=[{"action": "click", "target": "提交退款"}])
+    aid = r["approval"]["approval_id"]
+    a = next(x for x in admin.list_approvals() if x["id"] == aid)
+    check("S7 approval shows the form values to the approver", any("退款金额 = 10" in l for l in a["step"].get("form", [])), a["step"].get("form"))
+    admin.admin("decide_approval", approval_id=aid, approve=True)
+    r = op.act(session_id=sid, steps=[{"action": "fill", "target": "退款金额", "value": "9999"},
+                                      {"action": "click", "target": "提交退款"}], approval_id=aid)
+    txt = op.read_text(session_id=sid)["text"]
+    check("S8 approval does not apply after the amount is changed", r["status"] == "needs_approval" and "已退款" not in txt
+          and r["approval"]["approval_id"] != aid, r["steps"])
+    op.close_session(session_id=sid)
+
+    s = op.open_session(url=DEMO + "/lab/consent.html")
+    sid = s["session_id"]
+    r = op.act(session_id=sid, steps=[{"action": "click", "target": "查看详情"}])
+    txt = op.read_text(session_id=sid)["text"]
+    check("S9 a blocking business dialog is never auto-agreed", "申请已同意" not in txt and "申请已驳回" not in txt, (r["status"], txt[-80:]))
+    op.close_session(session_id=sid)
+
+
+# ------------------------------------------------------------------ N. network guard beyond the first request
+def _aux_server():
+    """allowlisted host:port that redirects to a port that is NOT allowlisted (stands in for an internal service)."""
+    import http.server
+    import threading
+    aux, hidden = int(os.environ.get("AUX_PORT", "18766")), int(os.environ.get("AUX_PORT", "18766")) + 1
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):
+            if self.path.startswith("/r"):
+                self.send_response(302)
+                self.send_header("Location", f"http://127.0.0.1:{hidden}/secret")
+                self.end_headers()
+            elif self.path.startswith("/page"):
+                body = ('<html><title>aux</title><body><p id="o">loading</p><script>fetch("/r").then(r=>r.text())'
+                        '.then(t=>document.getElementById("o").textContent="GOT:"+t)'
+                        '.catch(e=>document.getElementById("o").textContent="fetch-failed")</script></body></html>').encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.end_headers()
+                self.wfile.write(body)
+            else:
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.end_headers()
+                self.wfile.write(b"<html><title>hidden</title><body>INTERNAL-SECRET</body></html>")
+    for port in (aux, hidden):
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", port), H)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return f"http://127.0.0.1:{aux}"
+
+
+def test_guard_redirects():
+    aux = _aux_server()
+    h = httpx.get(SRV + "/health").json()
+    check("N2 browser traffic goes through the egress proxy", h.get("egress_proxy") is True, h)
+    leaked = ""
+    try:
+        s = op.open_session(url=aux + "/r")
+        leaked = op.read_text(session_id=s["session_id"])["text"] + " " + s["url"]
+        op.close_session(session_id=s["session_id"])
+    except WebModelError as e:
+        leaked = ""
+        print("      (redirect refused:", str(e)[:90] + ")")
+    check("N3 navigation redirect to a non-allowlisted address is blocked", "INTERNAL-SECRET" not in leaked, leaked[:200])
+    s = op.open_session(url=aux + "/page")
+    time.sleep(1.0)
+    txt = op.read_text(session_id=s["session_id"])["text"]
+    check("N4 fetch() redirect to a non-allowlisted address is blocked", "INTERNAL-SECRET" not in txt and "fetch-failed" in txt, txt[:200])
+    op.close_session(session_id=s["session_id"])
+    ok, msg = raises(lambda: op.open_session(url=SRV + "/admin"), contains="")
+    check("N5 a session cannot open webmodel's own admin UI", ok and "403" in msg, msg)
+
+
+# ------------------------------------------------------------------ W/R. workflow versions, run control
+def test_workflow_versions_and_runs():
+    s = op.open_session(url=DEMO + "/lab/route.html?method=list")
+    sid = s["session_id"]
+    check("Q1 query-routed pages get their own page model", "method=list" in s["page_id"] and "新建订单" in s["model"], s["page_id"])
+    r = op.act(session_id=sid, steps=[{"action": "goto", "value": DEMO + "/lab/route.html?method=edit&id=7"}])
+    check("Q2 same path, other method -> other page; ids are not part of it", "method=edit" in r["now"]["page_id"]
+          and "id=7" not in r["now"]["page_id"] and "新建订单" not in r["now"]["model"], r["now"]["page_id"])
+    r = op.act(session_id=sid, steps=[{"action": "fill", "target": "订单名称", "value": "A"},
+                                      {"action": "click", "target": "保存修改", "expect": {"text": "已保存修改"}}])
+    op.save_workflow(name="vtest", session_id=sid)
+    op.close_session(session_id=sid)
+    admin.admin("publish_workflow", name="vtest")
+    w2 = op.save_workflow(name="vtest", steps=[{"action": "wait", "value": 100}], start_url=DEMO + "/lab/route.html")
+    wf = op.get_workflow(name="vtest")
+    check("W1 saving a new draft leaves the published version in force", w2["status"] == "draft" and wf["status"] == "published"
+          and wf["version"] == 1 and wf["latest_version"] == 2, {k: wf.get(k) for k in ("version", "status", "latest_version")})
+    r = op.run_workflow(name="vtest")
+    check("W2 run_workflow uses the published version while a draft exists", r["status"] == "succeeded" and r["version"] == 1, r.get("status"))
+    lw = next(x for x in op.list_workflows() if x["name"] == "vtest")
+    check("W3 listing shows the pending draft", lw["has_unpublished_draft"] and lw["published_version"] == 1, lw)
+    admin.admin("publish_workflow", name="vtest")
+    check("W4 publish without a version publishes the latest", op.get_workflow(name="vtest")["version"] == 2)
+    admin.admin("delete_workflow", name="vtest")
+    w = op.save_workflow(name="vtest", steps=[{"action": "wait", "value": 100}], start_url=DEMO + "/lab/route.html")
+    check("W5 delete then re-create continues the version numbering", w["version"] == 3 and w["status"] == "draft", w)
+
+    op.save_workflow(name="slow", steps=[{"action": "wait", "value": 20000}], start_url=DEMO + "/lab/route.html")
+    rid = op.run_workflow(name="slow", background=True)["run_id"]
+    for _ in range(40):
+        if op.get_run(run_id=rid)["status"] == "running":
+            break
+        time.sleep(0.25)
+    u3 = admin.admin("create_user", name="agent3", role="operator")
+    op3 = WebModel(SRV, u3["api_key"])
+    ok, msg = raises(lambda: op3.cancel_run(run_id=rid), contains="403")
+    check("R1 another operator cannot cancel my run", ok, msg)
+    t0 = time.time()
+    op.cancel_run(run_id=rid)
+    time.sleep(1.5)
+    run = op.get_run(run_id=rid)
+    check("R2 cancelling a running run really stops it", run["status"] == "cancelled" and time.time() - t0 < 10
+          and not any(x.get("run_id") == rid for x in admin.list_sessions()), run["status"])
+    time.sleep(1.0)
+    check("R3 a cancelled run stays cancelled", op.get_run(run_id=rid)["status"] == "cancelled")
+
+
+# ------------------------------------------------------------------ X. data for analysis
+def test_data_extraction():
+    s = op.open_session(url=DEMO + "/lab/flights.html")
+    sid = s["session_id"]
+    time.sleep(0.6)
+    r = op.extract_data(session_id=sid, pages=5, next_target="下一页", save_as="jkt_lax")
+    rows = r["rows"]
+    prices = []
+    for row in rows:
+        for f in row.get("fields", []):
+            if f.startswith("¥"):
+                prices.append(int(f[1:]))
+    check("X1 card list extracted across pages, de-duplicated", r["count"] == 12 and r["pages"] == 3 and len(prices) == 12, (r["count"], r["pages"], r.get("notes")))
+    check("X2 the cheapest flight can be worked out from the records", min(prices) == 4975 and
+          any("菲律宾航空" in " ".join(x["fields"]) and "¥4975" in x["fields"] for x in rows), sorted(prices)[:3])
+    check("X3 records keep their links", all(any("#book-" in l for l in x.get("links", [])) for x in rows), rows[0])
+    hdr = {"Authorization": "Bearer " + os.environ["OP_KEY"]}
+    csv_ = httpx.get(f"{SRV}/v1/files/downloads/datasets/jkt_lax.csv", headers=hdr)
+    js = httpx.get(f"{SRV}/v1/files/downloads/datasets/jkt_lax.json", headers=hdr)
+    check("X4 dataset saved as CSV and JSON", csv_.status_code == 200 and "菲律宾航空" in csv_.content.decode("utf-8-sig")
+          and len(js.json()) == 12, (csv_.status_code, js.status_code))
+    n = op.network_data(session_id=sid, url_contains="flights.json")
+    check("X5 the page's own API response was captured", n["responses"] and n["responses"][-1]["shape"]["data"]["flights"][0] == "12 items", n["responses"][-1:] )
+    d = op.network_data(session_id=sid, index=n["responses"][-1]["index"], path="data.flights")
+    cheapest = min(d["data"], key=lambda f: f["price"])
+    check("X6 structured data straight from the API", d["count"] == 12 and cheapest["flight_no"] == "PR999" and cheapest["price"] == 4975, cheapest)
+    ok, msg = raises(lambda: op.network_data(session_id=sid, index=n["responses"][-1]["index"], path="data.nope"), contains="available here")
+    check("X7 a wrong path says what is there", ok, msg)
+    w = op.save_workflow(name="flight_prices", session_id=sid)
+    op.close_session(session_id=sid)
+    r = op.run_workflow(name="flight_prices")
+    got = [x for k, v in r["outputs"].items() if k.startswith("data_p") for x in v]
+    check("X8 the saved workflow collects the same data unattended", r["status"] == "succeeded" and len(got) == 12, (r["status"], len(got), w))
+    s = op.open_session(url=DEMO + "/shop/login.html")
+    op.act(session_id=s["session_id"], steps=[{"action": "fill", "target": "账号", "value": "alice"},
+                                              {"action": "fill", "target": "密码", "value": PASSWORD},
+                                              {"action": "click", "target": "登录", "expect": {"url_contains": "dashboard"}}])
+    r = op.extract_data(session_id=s["session_id"], kind="table")
+    check("X9 tables come back as header-keyed rows", r["count"] >= 3 and "columns" in r and isinstance(r["rows"][0], dict), r.get("columns"))
+    op.close_session(session_id=s["session_id"])
+
+
 async def test_mcp():
     from mcp import ClientSession
     from mcp.client.streamable_http import streamable_http_client
@@ -327,14 +525,16 @@ async def test_mcp():
             async with ClientSession(r, w) as s:
                 await s.initialize()
                 names = [t.name for t in (await s.list_tools()).tools]
-                check("P1 MCP exposes agent tools only", "act" in names and "decide_approval" not in names, len(names))
+                check("P1 MCP exposes agent tools only", "act" in names and "decide_approval" not in names
+                      and "remote_control" not in names and "extract_data" in names, len(names))
                 res = await s.call_tool("run_workflow", {"name": "orders", "params": {"keyword": "显示器"}})
                 txt = "".join(getattr(c, "text", "") for c in res.content)
                 check("P2 MCP run_workflow as operator", '"succeeded"' in txt, txt[:200])
     from mcp import StdioServerParameters
     from mcp.client.stdio import stdio_client
     sp = StdioServerParameters(command=sys.executable, args=["-m", "webmodel", "serve", "--stdio"], cwd=ROOT,
-                               env={**os.environ, "WM_STDIO_KEY": os.environ["OP_KEY"], "WM_ALLOWED_HOSTS": "127.0.0.1"})
+                               env={**os.environ, "WM_STDIO_KEY": os.environ["OP_KEY"], "WM_ALLOWED_HOSTS": "127.0.0.1",
+                                    "WM_PORT": "1"})
     async with stdio_client(sp) as (r, w):
         async with ClientSession(r, w) as s:
             init = await s.initialize()
@@ -362,7 +562,8 @@ async def test_mcp():
 if __name__ == "__main__":
     t0 = time.time()
     for fn in (test_auth, test_guard, test_shop_flow, test_runs, test_components, test_explore_safety,
-               test_captcha_and_takeover, test_injection, test_heal_and_relogin, test_schedules_and_admin):
+               test_captcha_and_takeover, test_injection, test_heal_and_relogin, test_schedules_and_admin,
+               test_approval_hardening, test_guard_redirects, test_workflow_versions_and_runs, test_data_extraction):
         print(f"--- {fn.__name__}")
         try:
             fn()

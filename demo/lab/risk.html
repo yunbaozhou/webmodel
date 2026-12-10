@@ -1,0 +1,19 @@
+<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><title>风险实验室</title>
+<style>body{font-family:sans-serif;max-width:820px;margin:30px auto}.row{margin:14px 0}
+ #dlg{border:1px solid #333;padding:14px;margin-top:10px;background:#fff}</style></head><body>
+<h1>风险实验室</h1>
+<!-- Enter in a field == the form's submit button -->
+<form id="orderform" class="row" onsubmit="event.preventDefault();out('订单已提交：'+document.getElementById('remark').value)">
+  <label for="remark">收货备注</label> <input id="remark" name="remark"> <button type="submit">提交订单</button></form>
+<form id="searchform" class="row" onsubmit="event.preventDefault();out('搜索：'+document.getElementById('kw').value)">
+  <label for="kw">关键词</label> <input id="kw" name="kw"> <button type="submit">搜索</button></form>
+<!-- a bare "确定" is as dangerous as the dialog it confirms -->
+<div class="row"><button type="button" aria-haspopup="dialog" onclick="document.getElementById('dlg').hidden=false">清理数据</button>
+  <div id="dlg" role="dialog" aria-label="清理确认" hidden><p>确定要删除全部历史记录吗？此操作不可恢复。</p>
+    <button type="button" onclick="out('全部记录已删除');document.getElementById('dlg').hidden=true">确定</button>
+    <button type="button" onclick="document.getElementById('dlg').hidden=true">取消</button></div></div>
+<!-- an approval covers what the approver saw, not what is typed afterwards -->
+<div class="row"><label for="amount">退款金额</label> <input id="amount" name="amount" value="10">
+  <button type="button" onclick="out('已退款 ¥'+document.getElementById('amount').value)">提交退款</button></div>
+<p id="out" role="status"></p>
+<script>const out = t => document.getElementById('out').textContent = t;</script></body></html>

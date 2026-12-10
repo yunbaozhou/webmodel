@@ -176,3 +176,245 @@ def test_locator_candidates_dedupe():
     from webmodel.locators import candidate_specs
     c = candidate_specs({"role": "output", "tag": "p", "html_id": "msg", "css": "#msg"})
     assert c.count({"by": "css", "value": "#msg"}) == 1
+
+
+# ================================================================ 3.1: hardening
+def test_classify_enter_and_confirm_dialogs():
+    from webmodel.security import classify, needs_approval
+    # Enter in a field is as risky as the button that submits its form
+    assert classify("press", {"role": "textbox", "name": "备注", "in_form": True, "form_submit": "提交订单"}, "Enter") == "risky"
+    assert classify("press", {"role": "textbox", "name": "关键词", "in_form": True, "form_submit": "搜索"}, "Enter") == "write"
+    assert classify("press", {"role": "textbox", "name": "备注"}, "Tab") == "input"          # cannot submit
+    assert classify("press", {"role": "button", "name": "删除"}, "Enter") == "risky"         # Enter on a button = click
+    # a bare confirmation is judged by its dialog
+    assert classify("click", {"role": "button", "name": "确定", "dialog": "确定要删除全部历史记录吗？ 确定 取消"}) == "risky"
+    assert classify("click", {"role": "button", "name": "OK", "dialog": "Transfer $500 to Bob?"}) == "risky"
+    assert classify("click", {"role": "button", "name": "确定", "dialog": "请选择日期 确定 取消"}) == "input"
+    assert classify("click", {"role": "button", "name": "确定"}) == "input"
+    assert needs_approval("risky") and not needs_approval("write")
+
+
+def test_find_by_text_does_not_guess_between_short_labels():
+    from webmodel.executor import find_by_text
+    kb = {"elements": {"e1": {"role": "button", "name": "提示"}, "e2": {"role": "button", "name": "确定"},
+                       "e3": {"role": "button", "name": "保存工单"}, "e4": {"role": "textbox", "name": "Search products"}}}
+    vis = list(kb["elements"])
+    assert find_by_text(kb, "提交", vis) is None            # was matched to 提示 (0.5 similarity + visible bonus)
+    assert find_by_text(kb, "确认", vis) is None            # 确认 is not 确定
+    assert find_by_text(kb, "确定", vis) == "e2"            # exact
+    assert find_by_text(kb, "保存", vis) == "e3"            # contained
+    assert find_by_text(kb, "search product", vis) == "e4"  # contained (case-insensitive)
+    assert find_by_text(kb, "Search produts", vis) == "e4"  # long label, one typo: similar enough
+    assert find_by_text(kb, "", vis) is None
+
+
+def test_page_id_keeps_routing_query_only():
+    from webmodel.analyzer import page_id_for
+    assert page_id_for("http://erp/main.do?method=list&id=5&token=abc") == "erp/main.do?method=list"
+    assert page_id_for("http://erp/main.do?method=edit&id=5") == "erp/main.do?method=edit"
+    assert page_id_for("http://erp/index.php?r=order/list&page=3") == "erp/index.php?r=order/list"
+    assert page_id_for("https://shop.com/search?q=keyboard&sort=price") == "shop.com/search"   # search terms never enter
+    assert page_id_for("https://a.com/x?action=0123456789abcdef0123") == "a.com/x"            # token-like value
+
+
+def test_allowlist_ports_and_own_port(monkeypatch):
+    from webmodel import config, security as S
+    monkeypatch.setenv("WM_ALLOWED_HOSTS", "127.0.0.1:8765,erp.corp.com,*.oa.corp.com:8443")
+    monkeypatch.setenv("WM_PORT", "8800")
+    config.reset_settings()
+    S.check_url("http://127.0.0.1:8765/shop")
+    S.check_url("https://erp.corp.com:9443/")                 # no port in the entry: any port
+    S.check_url("https://x.oa.corp.com:8443/")
+    for bad in ("http://127.0.0.1:5432/", "http://127.0.0.1:8800/admin", "https://x.oa.corp.com/"):
+        with pytest.raises(S.Blocked):
+            S.check_url(bad)
+    monkeypatch.setenv("WM_ALLOWED_HOSTS", "127.0.0.1,localhost")   # even a port-less entry never opens the service itself
+    config.reset_settings()
+    S.check_url("http://127.0.0.1:8765/")
+    for bad in ("http://127.0.0.1:8800/admin", "http://localhost:8800/docs"):
+        with pytest.raises(S.Blocked):
+            S.check_url(bad)
+
+
+def test_public_subresource_policy(monkeypatch):
+    from webmodel import config, security as S
+    monkeypatch.setenv("WM_ALLOWED_HOSTS", "shop.example.com")
+    config.reset_settings()
+    S._dns_cache["cdn.example.net"] = (9e12, ["93.184.216.34"])
+    S._dns_cache["intranet.example.net"] = (9e12, ["10.0.0.8"])
+    with pytest.raises(S.Blocked):
+        S.check_url("https://cdn.example.net/app.js", for_navigation=False)              # strict: allowlist only
+    S.check_url("https://cdn.example.net/app.js", for_navigation=False, relaxed=True)     # public: read-only asset ok
+    with pytest.raises(S.Blocked):
+        S.check_url("https://intranet.example.net/x.js", for_navigation=False, relaxed=True)   # never internal
+
+
+def test_egress_proxy_decisions(monkeypatch):
+    from webmodel import config, security as S
+    from webmodel.egress import EgressProxy
+    monkeypatch.setenv("WM_ALLOWED_HOSTS", "127.0.0.1:8765")
+    config.reset_settings()
+    px = EgressProxy()
+    assert asyncio.run(px.decide("127.0.0.1", 8765)) == "127.0.0.1"
+    for host, port in (("169.254.169.254", 80), ("127.0.0.1", 8766), ("10.0.0.5", 443), ("127.0.0.1", 8800)):
+        with pytest.raises(S.Blocked):
+            asyncio.run(px.decide(host, port))
+    # public policy: a public host passes and the connection is pinned to the checked address; internal still refused
+    monkeypatch.setenv("WM_SUBRESOURCE_POLICY", "public")
+    config.reset_settings()
+    S._dns_cache["cdn.example.net"] = (9e12, ["93.184.216.34"])
+    S._dns_cache["rebind.example.net"] = (9e12, ["93.184.216.34", "10.0.0.8"])
+    assert asyncio.run(px.decide("cdn.example.net", 443)) == "93.184.216.34"
+    with pytest.raises(S.Blocked):
+        asyncio.run(px.decide("rebind.example.net", 443))
+
+
+def test_workflow_published_pointer_and_recreate():
+    from webmodel.db import DB
+    db = DB(os.path.join(tempfile.mkdtemp(), "t.db"))
+    db.put_workflow("t", {"name": "pay", "steps": [1]}, "admin", "published")
+    assert db.put_workflow("t", {"name": "pay", "steps": [1, 2]}, "agent") == 2       # an operator saves over it
+    wf = db.get_workflow("t", "pay")
+    assert (wf["version"], wf["status"], wf["latest_version"]) == (1, "published", 2)  # still the published one
+    assert db.get_workflow("t", "pay", 2)["status"] == "draft"
+    db.set_workflow_status("t", "pay", "published")                                    # publish latest
+    assert db.get_workflow("t", "pay")["version"] == 2
+    assert [v["status"] for v in db.workflow_versions("t", "pay")] == ["published", "superseded"]
+    db.set_workflow_status("t", "pay", "disabled")
+    assert db.get_workflow("t", "pay")["status"] == "disabled"
+    db.set_workflow_status("t", "pay", "draft")
+    assert db.get_workflow("t", "pay")["status"] == "draft" and db.get_workflow("t", "pay")["published_version"] is None
+    assert db.delete_workflow("t", "pay")
+    assert db.put_workflow("t", {"name": "pay", "steps": []}, "agent") == 3            # no IntegrityError, numbering continues
+
+
+def test_migration_of_a_3_0_database():
+    import sqlite3
+    from webmodel.db import DB
+    path = os.path.join(tempfile.mkdtemp(), "old.db")
+    c = sqlite3.connect(path)
+    c.execute("CREATE TABLE workflows (tenant TEXT, name TEXT, version INTEGER, status TEXT, data TEXT, created_by TEXT, "
+              "updated REAL, PRIMARY KEY (tenant, name))")
+    c.execute("CREATE TABLE workflow_versions (tenant TEXT, name TEXT, version INTEGER, status TEXT, data TEXT, "
+              "created_by TEXT, created REAL, PRIMARY KEY (tenant, name, version))")
+    for name, ver, st in (("a", 2, "published"), ("b", 1, "draft")):
+        d = '{"name": "%s", "version": %d, "steps": []}' % (name, ver)
+        c.execute("INSERT INTO workflows VALUES ('t',?,?,?,?,'u',0)", (name, ver, st, d))
+        c.execute("INSERT INTO workflow_versions VALUES ('t',?,?,?,?,'u',0)", (name, ver, st, d))
+    c.commit()
+    c.close()
+    db = DB(path)
+    assert db.get_workflow("t", "a")["status"] == "published" and db.get_workflow("t", "a")["published_version"] == 2
+    assert db.get_workflow("t", "b")["status"] == "draft"
+    DB(path)  # opening again is a no-op
+
+
+def test_reconcile_and_retention():
+    from webmodel.db import DB
+    db = DB(os.path.join(tempfile.mkdtemp(), "t.db"))
+    stuck = [db.create_run("t", "u", "workflow", "w@v1", {}) for _ in range(3)]
+    db.update_run(stuck[1], status="running")
+    db.update_run(stuck[2], status="needs_approval")
+    done = db.create_run("t", "u", "workflow", "w@v1", {})
+    db.update_run(done, status="succeeded")
+    aid = db.create_approval(tenant="t", user="u", session_id="s", run_id=stuck[2], page_id="p", url="u",
+                             step={"action": "click"}, element={}, reason="r", shot=None)
+    assert db.reconcile_interrupted() == {"runs": 3, "approvals": 1}
+    assert {db.get_run("t", r)["status"] for r in stuck} == {"failed"} and "restarted" in db.get_run("t", stuck[0])["error"]
+    assert db.get_run("t", done)["status"] == "succeeded" and db.get_approval("t", aid)["status"] == "expired"
+    # audit outlives run records
+    import time as _t
+    db.audit("t", "u", "old_event")
+    db.x("UPDATE audit SET ts=?", (_t.time() - 30 * 86400,))
+    assert db.purge(14 * 86400, 180 * 86400)["audit"] == 0
+    assert db.purge(14 * 86400, 20 * 86400)["audit"] == 1
+
+
+def test_scheduler_misfire_and_overlap():
+    from webmodel.engine import Engine
+    from webmodel.scheduler import Scheduler, parse_cron
+    import time as _t
+    e = Engine()
+    sch = Scheduler(e)
+    fired = []
+
+    async def fake_fire(p, s):
+        fired.append(s["id"])
+    sch._fire = fake_fire
+    late = e.db.put_schedule("default", "morning", "monitor", "http://x/", {}, "0 8 * * *", "u", _t.time() - 6 * 3600)
+    due = e.db.put_schedule("default", "due", "monitor", "http://x/", {}, "* * * * *", "u", _t.time() - 20)
+    busy = e.db.put_schedule("default", "busy", "monitor", "http://x/", {}, "* * * * *", "u", _t.time() - 20)
+    sch.active.add(busy)
+
+    async def go():
+        await sch.tick()
+        await asyncio.sleep(0.05)
+    asyncio.run(go())
+    st = {x["id"]: x for x in e.db.list_schedules("default")}
+    assert fired == [due]
+    assert st[late]["last_status"].startswith("missed") and st[late]["next_run"] > _t.time()
+    assert st[busy]["last_status"].startswith("skipped")
+    assert parse_cron("0 9 * * 1-7")[4] == {0, 1, 2, 3, 4, 5, 6} and parse_cron("0 9 * * 7")[4] == {0}
+    assert parse_cron("17 9 * * *")[0] == {17}
+
+
+def test_egress_proxy_end_to_end(monkeypatch):
+    """Plain HTTP, CONNECT tunnels, refusals and chaining through an upstream proxy, over real sockets."""
+    import http.server
+    import threading
+    from webmodel import config
+    from webmodel.egress import EgressProxy
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):
+            body = b"hello from origin " + self.path.encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+    origin = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+    port = origin.server_address[1]
+    threading.Thread(target=origin.serve_forever, daemon=True).start()
+    monkeypatch.setenv("WM_ALLOWED_HOSTS", f"127.0.0.1:{port}")
+    config.reset_settings()
+
+    async def ask(proxy_port: int, request: bytes) -> bytes:
+        r, w = await asyncio.open_connection("127.0.0.1", proxy_port)
+        w.write(request)
+        await w.drain()
+        if request.startswith(b"CONNECT"):
+            head = await asyncio.wait_for(r.readuntil(b"\r\n\r\n"), 5)
+            if b" 200 " not in head.split(b"\r\n")[0] + b" ":
+                w.close()
+                return head
+            w.write(b"GET /tunnelled HTTP/1.0\r\n\r\n")
+            await w.drain()
+        data = await asyncio.wait_for(r.read(), 5)   # one request per connection: read to EOF
+        w.close()
+        return data
+
+    async def go():
+        direct = await EgressProxy(upstream=None).start()
+        out = {
+            "plain": await ask(direct.port, f"GET http://127.0.0.1:{port}/a?x=1 HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n".encode()),
+            "tunnel": await ask(direct.port, f"CONNECT 127.0.0.1:{port} HTTP/1.1\r\n\r\n".encode()),
+            "refused_plain": await ask(direct.port, b"GET http://169.254.169.254/latest/meta-data HTTP/1.1\r\nHost: x\r\n\r\n"),
+            "refused_tunnel": await ask(direct.port, f"CONNECT 127.0.0.1:{port + 1} HTTP/1.1\r\n\r\n".encode()),
+        }
+        blocked = direct.blocked
+        front = await EgressProxy(upstream=direct.url).start()   # chain: front -> direct -> origin
+        out["chained_plain"] = await ask(front.port, f"GET http://127.0.0.1:{port}/b HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n".encode())
+        out["chained_tunnel"] = await ask(front.port, f"CONNECT 127.0.0.1:{port} HTTP/1.1\r\n\r\n".encode())
+        await front.stop()
+        await direct.stop()
+        return out, blocked
+    out, blocked = asyncio.run(go())
+    origin.shutdown()
+    assert b"hello from origin /a?x=1" in out["plain"]
+    assert b"hello from origin /tunnelled" in out["tunnel"]
+    assert out["refused_plain"].startswith(b"HTTP/1.1 403") and out["refused_tunnel"].startswith(b"HTTP/1.1 403")
+    assert blocked == 2
+    assert b"hello from origin /b" in out["chained_plain"] and b"hello from origin /tunnelled" in out["chained_tunnel"]

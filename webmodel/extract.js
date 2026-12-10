@@ -156,8 +156,20 @@
       const firstCell = tag2 === 'tr' ? cont.querySelector('td,th') : null;
       rowKey = text(firstCell ? firstCell.innerText : '').slice(0, 40) || ctx.split(' ')[0];
     }
+    // risk context: the label of the button that submits this element's form (Enter in a field == that button),
+    // and the text of the dialog the element sits in (a bare "确定" is only as dangerous as its dialog)
+    const form = el.closest('form');
+    let formSubmit = null;
+    if (form) {
+      const sb = form.querySelector('button[type=submit],input[type=submit],input[type=image],button:not([type])');
+      if (sb) formSubmit = accName(sb).slice(0, 60) || null;
+    }
+    const dlg = el.closest('[role=dialog],[role=alertdialog],[aria-modal=true],dialog,.modal,.el-dialog,.el-message-box,' +
+      '.el-popconfirm,.el-popover,.ant-modal,.ant-popconfirm,.ant-popover,.MuiDialog-root,.layui-layer,.van-dialog');
     const info = {
       wm_id: id,
+      form_submit: formSubmit,
+      dialog: dlg ? text(dlg.innerText).slice(0, 160) || null : null,
       tag,
       role,
       custom,

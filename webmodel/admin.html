@@ -98,7 +98,8 @@ const VIEWS = {
         <div class="row">${st(a.status)} <span class="muted">${ts(a.created)} · 申請人 ${esc(a.user)}</span></div>
         <div>頁面：<code>${esc(a.page_id)}</code></div><div class="muted" style="word-break:break-all">${esc(a.url)}</div>
         <div>元素：<b>${esc(a.element?.name)}</b> <span class="muted">${esc(a.element?.role)} ${esc(a.element?.context || "")}</span></div>
-        <pre>${esc(JSON.stringify(a.step, null, 2))}</pre>
+        ${a.step?.form?.length ? `<div><b>頁面上將提交的內容</b>（批准只對這些值有效；之後被改動就要重新審批）</div><pre>${esc(a.step.form.join("\n"))}</pre>` : ""}
+        <pre>${esc(JSON.stringify(Object.fromEntries(Object.entries(a.step || {}).filter(([k]) => !["form", "form_digest"].includes(k))), null, 2))}</pre>
         ${a.run_id ? `<div>運行：<code>${esc(a.run_id)}</code>（批准後可在「運行記錄」裡繼續）</div>` : `<div>會話：<code>${esc(a.session_id)}</code>（批准後 agent 帶 approval_id 重新提交）</div>`}
         <div class="row"><input id="note_${a.id}" placeholder="備註（可選）" style="flex:1">
           <button class="b p" onclick="decide('${a.id}',true)">批准</button><button class="b d" onclick="decide('${a.id}',false)">拒絕</button></div>
@@ -126,13 +127,13 @@ const VIEWS = {
   async workflows() {
     const wfs = await call("list_workflows");
     $("#main").innerHTML = `<div class="card"><table><tr><th>名稱</th><th>版本</th><th>狀態</th><th>參數</th><th>高風險步驟</th><th>更新</th><th></th></tr>${wfs.map(w => `
-      <tr><td><b>${esc(w.name)}</b><div class="muted">${esc(w.description || "")}</div></td><td>v${w.version}</td><td>${st(w.status)}</td>
+      <tr><td><b>${esc(w.name)}</b><div class="muted">${esc(w.description || "")}</div></td><td>v${w.version}${w.has_unpublished_draft ? `<div class="muted">草稿 v${w.latest_version} 待發布</div>` : ""}</td><td>${st(w.status)}</td>
       <td>${esc((w.params || []).join(", "))}${w.secret_params?.length ? `<div class="muted">密鑰參數：${esc(w.secret_params.join(", "))}</div>` : ""}</td>
       <td>${w.risky_steps || 0}</td><td>${ts(w.updated)}<div class="muted">${esc(w.created_by)}</div></td><td class="row">
       <button class="b" onclick="wfDetail('${esc(w.name)}')">查看</button>
-      ${w.status !== "published" ? `<button class="b p" onclick="pub('${esc(w.name)}','published')">發布</button>` : `<button class="b" onclick="pub('${esc(w.name)}','draft')">撤回草稿</button>`}
+      ${w.status !== "published" ? `<button class="b p" onclick="pub('${esc(w.name)}','published')">發布</button>` : `${w.has_unpublished_draft ? `<button class="b p" onclick="pub('${esc(w.name)}','published')">發布 v${w.latest_version}</button>` : ""}<button class="b" onclick="pub('${esc(w.name)}','draft')">撤回草稿</button>`}
       <button class="b d" onclick="pub('${esc(w.name)}','disabled')">停用</button></td></tr>`).join("")}</table>
-      <p class="muted">草稿可以運行，但高風險步驟（刪除、提交、支付等）會暫停等待審批；發布後視為已審核，可以無人值守運行和定時執行。</p></div><div id="detail"></div>`;
+      <p class="muted">草稿可以運行，但高風險步驟（刪除、提交、支付等）會暫停等待審批；發布後視為已審核，可以無人值守運行和定時執行。agent 保存新版本只會產生草稿，正在生效的已發布版本不受影響，直到管理員發布新版本。</p></div><div id="detail"></div>`;
   },
   async pages() {
     const ps = await call("list_pages");

@@ -33,6 +33,12 @@ class Settings:
     # network guard
     allowed_hosts: list[str] = field(default_factory=lambda: _list("WM_ALLOWED_HOSTS"))
     block_private: bool = field(default_factory=lambda: _b("WM_BLOCK_PRIVATE", True))
+    # strict: every request must match WM_ALLOWED_HOSTS. public: top-level navigations and write requests must match;
+    # read-only sub-resources (scripts, images, CDN, iframes) may load from any public host
+    subresource_policy: str = field(default_factory=lambda: os.environ.get("WM_SUBRESOURCE_POLICY", "strict").lower())
+    egress_proxy: bool = field(default_factory=lambda: _b("WM_EGRESS_PROXY", True))   # enforce the guard at connection level
+    upstream_proxy: str | None = field(default_factory=lambda: os.environ.get("WM_UPSTREAM_PROXY") or None)
+    allow_self: bool = field(default_factory=lambda: _b("WM_ALLOW_SELF", False))      # let sessions open webmodel's own port
 
     # browser / sessions
     headless: bool = field(default_factory=lambda: not _b("WM_HEADED", False))
@@ -48,6 +54,7 @@ class Settings:
     heal_mode: str = field(default_factory=lambda: os.environ.get("WM_HEAL_MODE", "safe"))  # auto|safe|off
     dialog_policy: str = field(default_factory=lambda: os.environ.get("WM_DIALOG_POLICY", "dismiss"))  # dismiss|accept
     approval_ttl_s: int = field(default_factory=lambda: _i("WM_APPROVAL_TTL", 3600))
+    approval_bind: str = field(default_factory=lambda: os.environ.get("WM_APPROVAL_BIND", "form").lower())  # form|off
     risky_words: str = field(default_factory=lambda: os.environ.get("WM_RISKY_WORDS", ""))  # extra regex alternatives
 
     # ops
@@ -55,6 +62,10 @@ class Settings:
     rate_limit_per_min: int = field(default_factory=lambda: _i("WM_RATE_LIMIT", 240))
     trace_mode: str = field(default_factory=lambda: os.environ.get("WM_TRACE", "on_failure"))  # off|on_failure|always
     retention_days: int = field(default_factory=lambda: _i("WM_RETENTION_DAYS", 14))
+    audit_retention_days: int = field(default_factory=lambda: _i("WM_AUDIT_RETENTION_DAYS", 180))
+    misfire_grace_s: int = field(default_factory=lambda: _i("WM_MISFIRE_GRACE", 300))
+    net_capture: bool = field(default_factory=lambda: _b("WM_NET_CAPTURE", True))     # keep recent JSON API responses per session
+    net_capture_kb: int = field(default_factory=lambda: _i("WM_NET_CAPTURE_KB", 512))  # max size of one captured body
     webhook_url: str | None = field(default_factory=lambda: os.environ.get("WM_WEBHOOK_URL"))
     log_json: bool = field(default_factory=lambda: _b("WM_LOG_JSON", True))
     secret_key: str | None = field(default_factory=lambda: os.environ.get("WM_SECRET_KEY"))

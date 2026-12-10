@@ -44,13 +44,13 @@ class Step(BaseModel):
     """One browser step. Give `element` (id from the page model) or `target` (visible text/label)."""
     action: Literal["click", "dblclick", "hover", "fill", "type", "select", "check", "uncheck", "press", "set_value",
                     "upload", "download", "goto", "back", "reload", "wait", "wait_for", "scroll", "scroll_until",
-                    "extract_text", "extract_table", "assert_text"]
+                    "extract_text", "extract_table", "extract_list", "assert_text"]
     element: Optional[str] = Field(None, description="element id from the page model, e.g. 'e4'")
     target: Optional[str] = Field(None, description="instead of element: visible name/label, e.g. '登录'")
     value: Optional[Any] = Field(None, description="fill/type text (may contain {{secret:NAME}}), select option label, "
                                                    "press key, goto url, wait ms, wait_for/scroll_until/assert_text text, "
                                                    "upload file name (see list_files)")
-    as_: Optional[str] = Field(None, alias="as", description="output name for extract_text/extract_table/download")
+    as_: Optional[str] = Field(None, alias="as", description="output name for extract_text/extract_table/extract_list/download")
     expect: Optional[Condition] = Field(None, description="post-condition, all keys must hold: text, no_text, url_contains, "
                                                           "title_contains, element, no_element. Step fails otherwise")
     when: Optional[Condition] = Field(None, description="pre-condition (same keys as expect); step is skipped if false")
@@ -120,6 +120,37 @@ async def screenshot(session_id: SessionId, full_page: bool = False) -> dict:
     import base64
     data = await engine().screenshot(me(), session_id, full_page)
     return {"mime_type": "image/png", "base64": base64.b64encode(data).decode()}
+
+
+async def extract_data(
+    session_id: SessionId,
+    kind: Annotated[Literal["auto", "list", "table", "text"], Field(description="auto: the main repeated structure of the "
+                    "page (search results, cards, table rows); table: a <table>/grid; list: card/list layout; text: page text")] = "auto",
+    element: Annotated[Optional[str], Field(description="restrict to this element id (e.g. a results container or table)")] = None,
+    pages: Annotated[int, Field(description="how many pages to collect (1-20); needs next_target")] = 1,
+    next_target: Annotated[Optional[str], Field(description="visible label of the next-page control, e.g. '下一页'")] = None,
+    scrolls: Annotated[int, Field(description="for infinite lists: scroll down this many times (0-30) before extracting")] = 0,
+    max_items: int = 200,
+    save_as: Annotated[Optional[str], Field(description="also save the full result as datasets/<name>.json and .csv "
+                                                        "(fetch with GET /v1/files/downloads/datasets/<name>.csv)")] = None,
+) -> dict:
+    """Get the page's data as structured records for analysis: rows of a table, or the repeated items of a result
+    list (each item = its text lines + links). Handles next-page controls and scroll-to-load lists, removes duplicates.
+    The steps are recorded, so a workflow saved afterwards collects the same data unattended."""
+    return await engine().extract_data(me(), session_id, kind, element, pages, next_target, scrolls, max_items, save_as)
+
+
+async def network_data(
+    session_id: SessionId,
+    url_contains: Annotated[Optional[str], Field(description="only responses whose URL contains this text")] = None,
+    index: Annotated[Optional[int], Field(description="return the body of this entry (from the listing)")] = None,
+    path: Annotated[Optional[str], Field(description="dot path into the JSON body, e.g. 'data.items' or 'data.list.0'")] = None,
+    max_chars: int = 12000,
+    save_as: Annotated[Optional[str], Field(description="save the selected JSON as datasets/<name>.json")] = None,
+) -> dict:
+    """JSON the page itself fetched from its server (XHR/fetch) in this session: often cleaner and more complete than
+    the rendered page. Without index: a listing with a shape summary per response. With index (+ optional path): the data."""
+    return await engine().network_data(me(), session_id, url_contains, index, path, max_chars, save_as)
 
 
 async def close_session(session_id: SessionId) -> dict:
@@ -369,10 +400,18 @@ async def create_user(name: str, role: Literal["admin", "operator", "viewer"]) -
 
 
 async def disable_user(user_id: str) -> dict:
-    """Disable a user (their key stops working)."""
+    """Disable a user of your tenant (their key stops working)."""
     me().require("admin")
     engine()._audit(me(), "disable_user", {"user_id": user_id})
-    return {"disabled": engine().db.disable_user(user_id)}
+    return {"disabled": engine().db.disable_user(user_id, me().tenant)}
+
+
+async def rotate_user_key(user_id: str) -> dict:
+    """Replace a user's API key (the old key stops working); returns the new key ONCE."""
+    me().require("admin")
+    key = engine().db.rotate_key(user_id, me().tenant)
+    engine()._audit(me(), "rotate_user_key", {"user_id": user_id})
+    return {"user_id": user_id, "api_key": key}
 
 
 async def purge_old_data() -> dict:
@@ -381,21 +420,22 @@ async def purge_old_data() -> dict:
     return engine().purge()
 
 
-AGENT_TOOLS = [open_session, observe, act, instruct, read_text, screenshot, close_session, list_sessions,
+AGENT_TOOLS = [open_session, observe, act, instruct, read_text, extract_data, network_data, screenshot, close_session,
+               list_sessions,
                save_login_state, list_login_states, analyze_page, list_pages, get_page_model, find_elements, get_element,
                save_workflow, list_workflows, get_workflow, run_workflow, get_run, list_runs, resume_run, cancel_run,
                get_workflow_script, list_approvals, list_files]
 ADMIN_TOOLS = [decide_approval, publish_workflow, workflow_versions, delete_workflow, put_secret, list_secrets,
                delete_secret, set_site, list_sites, create_schedule, list_schedules, set_schedule_enabled,
                run_schedule_now, delete_schedule, list_audit, list_changes, page_versions, rollback_page, remote_control, check_page,
-               list_users, create_user, disable_user, purge_old_data]
+               list_users, create_user, disable_user, rotate_user_key, purge_old_data]
 TOOLS = AGENT_TOOLS
 BY_NAME = {f.__name__: f for f in AGENT_TOOLS}
 ADMIN_BY_NAME = {f.__name__: f for f in ADMIN_TOOLS}
 
 VIEWER_OK = {"list_sessions", "list_login_states", "list_pages", "get_page_model", "find_elements", "get_element",
              "list_workflows", "get_workflow", "get_run", "list_runs", "list_approvals", "list_files",
-             "get_workflow_script", "list_changes", "page_versions", "workflow_versions", "list_schedules", "list_sites"}
+             "get_workflow_script", "list_changes", "page_versions", "workflow_versions", "list_schedules"}
 
 
 # =============================================================================== schema helpers
@@ -439,9 +479,12 @@ def anthropic_tools() -> list[dict]:
 
 
 def authorize(name: str):
-    """Role gate per tool (fine-grained checks also happen in the engine)."""
+    """Role gate per tool (fine-grained checks also happen in the engine).
+    Admin tools need the admin role unless they are read-only listings: a new admin tool is closed by default."""
     p = me()
-    if name not in VIEWER_OK:
+    if name in ADMIN_BY_NAME and name not in VIEWER_OK:
+        p.require("admin")
+    elif name not in VIEWER_OK:
         p.require("operator")
     engine().check_rate(p)
 

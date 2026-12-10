@@ -63,11 +63,14 @@ def chrome_path() -> str | None:
     return None
 
 
-async def launch(pw, headless: bool = True):
+async def launch(pw, headless: bool = True, proxy: str | None = None):
     exe = chrome_path()
     kw: dict[str, Any] = {"headless": headless}
     if exe:
         kw["executable_path"] = exe
+    if proxy:
+        # "<-loopback>": also send localhost/127.0.0.1 through the proxy, so nothing bypasses the guard
+        kw["proxy"] = {"server": proxy, "bypass": "<-loopback>"}
     return await pw.chromium.launch(**kw)
 
 
@@ -97,14 +100,35 @@ async def settle(page: Page, quiet_ms: int = 250, max_ms: int = 3000):
         await page.wait_for_timeout(200)  # navigation in progress
 
 
+# Query parameters that select *which page* is shown in older systems (main.do?method=list, index.php?r=order/list).
+# Only these are kept, and only with identifier-like values: ids, search terms and tokens never enter a page id.
+_ROUTE_KEYS = {"method", "action", "act", "do", "r", "route", "m", "c", "a", "mod", "module", "controller", "ctl",
+               "view", "tab", "cmd", "op", "func", "function", "page", "p", "menu"}
+_ROUTE_VAL = re.compile(r"^[A-Za-z_][\w./:-]{0,59}$")
+
+
+def _route_query(query: str | None) -> str:
+    if not query:
+        return ""
+    keep = []
+    for pair in query.lstrip("?").split("&"):
+        k, _, v = pair.partition("=")
+        if k.lower() in _ROUTE_KEYS and _ROUTE_VAL.match(v) and not re.fullmatch(r"[0-9a-f-]{16,}", v, re.I):
+            keep.append((k, v))
+    return "&".join(f"{k}={v}" for k, v in sorted(keep))
+
+
 def page_id_for(url: str) -> str:
     """Stable key for 'the same page': host + path, numeric/uuid segments generalised, SPA hash routes kept."""
     m = re.match(r"^\w+://([^/?#]+)([^?#]*)(\?[^#]*)?(#.*)?$", url)
     if not m:
         return re.sub(r"[^\w.-]+", "_", url)[:100]
-    host, path, _q, frag = m.groups()
+    host, path, query, frag = m.groups()
     segs = [re.sub(r"^(\d+|[0-9a-f-]{16,})$", "{id}", s, flags=re.I) for s in path.split("/") if s]
     key = host + "/" + "/".join(segs)
+    route = _route_query(query)
+    if route:
+        key += "?" + route
     if frag and frag.startswith("#/"):
         key += "#" + re.sub(r"/\d+", "/{id}", frag[1:].split("?")[0])
     return key.rstrip("/") or host
@@ -194,7 +218,8 @@ def register(kb: dict[str, Any], live: list[dict[str, Any]], state_id: str = "S0
             if state_id == "SD":
                 old["last_seen"] = int(_time.time())
             # refresh volatile fields, keep healed/promoted locator order if still valid
-            for k in ("value", "checked", "text", "options", "disabled", "expanded", "box", "context"):
+            for k in ("value", "checked", "text", "options", "disabled", "expanded", "box", "context", "dialog",
+                      "form_submit"):
                 if k in el:
                     old[k] = el[k]
                 else:

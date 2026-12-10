@@ -1,5 +1,6 @@
 # secrets and local state: never commit
 keys.txt
+config.local.env
 wm_data/
 backups/
 *.log
@@ -7,6 +8,6 @@ backups/
 .venv/
 __pycache__/
 *.egg-info/
-.pytest_cache/
 .DS_Store
 .acltest
+test-report.log

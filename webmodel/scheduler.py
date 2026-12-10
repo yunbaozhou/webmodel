@@ -46,7 +46,7 @@ def parse_cron(expr: str):
     if len(f) != 5:
         raise ValueError("cron needs 5 fields: minute hour day-of-month month day-of-week")
     m, h, dom, mon, dow = (_field(f[0], 0, 59), _field(f[1], 0, 23), _field(f[2], 1, 31),
-                          _field(f[3], 1, 12), _field(f[4].replace("7", "0"), 0, 6))
+                          _field(f[3], 1, 12), {d % 7 for d in _field(f[4], 0, 7)})
     return m, h, dom, mon, dow, f[2] == "*", f[4] == "*"
 
 
@@ -73,6 +73,7 @@ class Scheduler:
     def __init__(self, engine):
         self.e = engine
         self.task: asyncio.Task | None = None
+        self.active: set[str] = set()  # schedules whose previous firing has not finished
 
     def create(self, p: S.Principal, name: str, kind: str, target: str, cron: str, params: dict | None = None) -> dict:
         p.require("admin")
@@ -116,7 +117,9 @@ class Scheduler:
         sch = next((x for x in self.e.db.list_schedules(p.tenant) if x["id"] == sid), None)
         if not sch:
             raise ValueError("no such schedule")
-        runner = S.Principal("scheduler", f"schedule:{sch['name']}", sch["tenant"], "operator")
+        if sid in self.active:
+            raise ValueError("this schedule is still running its previous firing")
+        runner = S.Principal(f"scheduler:{sch['id']}", f"schedule:{sch['name']}", sch["tenant"], "operator")
         await self._fire(runner, sch)
         self.e._audit(p, "run_schedule_now", {"id": sid})
         return {"id": sid, "last_status": next(x for x in self.e.db.list_schedules(p.tenant) if x["id"] == sid)["last_status"]}
@@ -135,15 +138,30 @@ class Scheduler:
 
     async def tick(self, now: float | None = None):
         now = now or time.time()
+        grace = self.e.s.misfire_grace_s
         for sch in self.e.db.list_schedules():
             if not sch["enabled"] or (sch["next_run"] or 0) > now:
                 continue
-            self.e.db.update_schedule(sch["id"], last_run=now, next_run=next_run(sch["cron"], now))
-            p = S.Principal("scheduler", f"schedule:{sch['name']}", sch["tenant"], "operator")
+            late = now - (sch["next_run"] or now)
+            nxt = next_run(sch["cron"], now)
+            if grace >= 0 and late > grace:
+                # the service was down (or the machine asleep) at the planned time: do not run a morning job at night
+                self.e.db.update_schedule(sch["id"], next_run=nxt, last_status=f"missed: {int(late // 60)} min late, skipped")
+                self.e.notifier.notify("schedule_failed", tenant=sch["tenant"], schedule=sch["name"],
+                                       status=f"missed (service was not running {int(late // 60)} min ago)")
+                log("schedule missed", schedule=sch["id"], late_s=int(late))
+                continue
+            if sch["id"] in self.active:
+                self.e.db.update_schedule(sch["id"], next_run=nxt, last_status="skipped: previous run still in progress")
+                log("schedule skipped (overlap)", schedule=sch["id"])
+                continue
+            self.e.db.update_schedule(sch["id"], last_run=now, next_run=nxt)
+            p = S.Principal(f"scheduler:{sch['id']}", f"schedule:{sch['name']}", sch["tenant"], "operator")
             asyncio.get_running_loop().create_task(self._fire(p, sch))
 
     async def _fire(self, p: S.Principal, sch: dict):
         log("schedule fired", schedule=sch["id"], kind=sch["kind"], target=sch["target"])
+        self.active.add(sch["id"])
         try:
             if sch["kind"] == "workflow":
                 wf = self.e.db.get_workflow(p.tenant, sch["target"])
@@ -156,6 +174,8 @@ class Scheduler:
                 status = "changed" if res.get("missing_from_live") else "ok"
         except Exception as e:  # noqa: BLE001
             status = f"error: {str(e)[:200]}"
+        finally:
+            self.active.discard(sch["id"])
         self.e.db.update_schedule(sch["id"], last_status=status)
         if status not in ("succeeded", "ok", "changed"):
             self.e.notifier.notify("schedule_failed", tenant=p.tenant, schedule=sch["name"], status=status)

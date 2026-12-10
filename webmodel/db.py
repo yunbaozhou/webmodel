@@ -71,7 +71,22 @@ class DB:
         self.conn.row_factory = sqlite3.Row
         self.conn.execute("PRAGMA journal_mode=WAL")
         self.conn.execute("PRAGMA synchronous=NORMAL")
+        self.conn.execute("PRAGMA busy_timeout=5000")
         self.conn.executescript(SCHEMA)
+        self._migrate()
+
+    def _migrate(self):
+        """Forward-only, idempotent schema upgrades (PRAGMA user_version records the level)."""
+        level = self.conn.execute("PRAGMA user_version").fetchone()[0]
+        if level < 1:
+            cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(workflows)")}
+            with self.tx() as c:
+                if "published_version" not in cols:
+                    c.execute("ALTER TABLE workflows ADD COLUMN published_version INTEGER")
+                    c.execute("UPDATE workflows SET published_version=version WHERE status='published'")
+                c.execute("CREATE INDEX IF NOT EXISTS approvals_t ON approvals(tenant, status, created)")
+                c.execute("CREATE INDEX IF NOT EXISTS runs_s ON runs(status)")
+            self.conn.execute("PRAGMA user_version=1")
 
     # -------------------------------------------------------------- helpers
     def q(self, sql: str, args: tuple = ()) -> list[sqlite3.Row]:
@@ -116,12 +131,17 @@ class DB:
                       (" WHERE tenant=?" if tenant else ""), (tenant,) if tenant else ())
         return [dict(r) for r in rows]
 
-    def disable_user(self, uid: str) -> bool:
+    def disable_user(self, uid: str, tenant: str | None = None) -> bool:
+        if tenant:
+            return self.x("UPDATE users SET disabled=1 WHERE id=? AND tenant=?", (uid, tenant)) > 0
         return self.x("UPDATE users SET disabled=1 WHERE id=?", (uid,)) > 0
 
-    def rotate_key(self, uid: str) -> str:
+    def rotate_key(self, uid: str, tenant: str | None = None) -> str:
         key = "wm_" + secrets.token_urlsafe(32)
-        if not self.x("UPDATE users SET key_hash=? WHERE id=?", (hash_key(key), uid)):
+        sql, args = "UPDATE users SET key_hash=? WHERE id=?", [hash_key(key), uid]
+        if tenant:
+            sql, args = sql + " AND tenant=?", args + [tenant]
+        if not self.x(sql, tuple(args)):
             raise ValueError("no such user")
         return key
 
@@ -169,53 +189,91 @@ class DB:
         return json.loads(r[0]["data"]) if r else None
 
     # -------------------------------------------------------------- workflows (versioned, draft/published)
+    # One head row per workflow: `version` = latest saved version, `published_version` = the version that runs
+    # unattended (NULL = none), `status` = draft | published | disabled. Saving always adds a draft version and never
+    # touches the published pointer, so an agent cannot un-publish a workflow by saving over it.
+    def _wf_head(self, c, tenant: str, name: str):
+        return c.execute("SELECT version, status, published_version FROM workflows WHERE tenant=? AND name=?",
+                         (tenant, name)).fetchone()
+
     def put_workflow(self, tenant: str, wf: dict, user: str, status: str = "draft") -> int:
         now = time.time()
         with self.tx() as c:
-            r = c.execute("SELECT version FROM workflows WHERE tenant=? AND name=?", (tenant, wf["name"])).fetchone()
-            ver = (r["version"] if r else 0) + 1
+            head = self._wf_head(c, tenant, wf["name"])
+            last = c.execute("SELECT MAX(version) v FROM workflow_versions WHERE tenant=? AND name=?",
+                             (tenant, wf["name"])).fetchone()["v"] or 0
+            ver = max(last, head["version"] if head else 0) + 1  # numbering survives delete + re-create
             wf = {**wf, "version": ver, "status": status}
             data = json.dumps(wf, ensure_ascii=False)
-            c.execute("INSERT OR REPLACE INTO workflows VALUES (?,?,?,?,?,?,?)",
-                      (tenant, wf["name"], ver, status, data, user, now))
+            pub = head["published_version"] if head else None
+            head_status = head["status"] if head else "draft"
+            if status == "published":
+                c.execute("UPDATE workflow_versions SET status='superseded' WHERE tenant=? AND name=? AND status='published'",
+                          (tenant, wf["name"]))
+                pub, head_status = ver, "published"
+            elif not head:
+                head_status = "draft"
+            c.execute("INSERT OR REPLACE INTO workflows (tenant,name,version,status,data,created_by,updated,published_version) "
+                      "VALUES (?,?,?,?,?,?,?,?)", (tenant, wf["name"], ver, head_status, data, user, now, pub))
             c.execute("INSERT INTO workflow_versions VALUES (?,?,?,?,?,?,?)",
                       (tenant, wf["name"], ver, status, data, user, now))
         return ver
 
     def get_workflow(self, tenant: str, name: str, version: int | None = None) -> dict | None:
-        if version:
-            r = self.q("SELECT data, status FROM workflow_versions WHERE tenant=? AND name=? AND version=?",
-                       (tenant, name, version))
-        else:
-            r = self.q("SELECT data, status FROM workflows WHERE tenant=? AND name=?", (tenant, name))
-        if not r:
+        """version=None -> the published version if there is one, else the latest draft.
+        'status' in the result describes the returned version: published | draft | disabled."""
+        h = self.q("SELECT version, status, published_version, data FROM workflows WHERE tenant=? AND name=?", (tenant, name))
+        if not h:
             return None
-        d = json.loads(r[0]["data"])
-        d["status"] = r[0]["status"]
+        head = h[0]
+        want = version or head["published_version"] or head["version"]
+        if want == head["version"]:
+            d = json.loads(head["data"])
+        else:
+            r = self.q("SELECT data FROM workflow_versions WHERE tenant=? AND name=? AND version=?", (tenant, name, want))
+            if not r:
+                return None
+            d = json.loads(r[0]["data"])
+        d["version"] = want
+        d["status"] = ("disabled" if head["status"] == "disabled" else
+                       "published" if want == head["published_version"] else "draft")
+        d["latest_version"], d["published_version"] = head["version"], head["published_version"]
         return d
 
     def set_workflow_status(self, tenant: str, name: str, status: str, version: int | None = None) -> dict:
-        wf = self.get_workflow(tenant, name, version)
-        if not wf:
-            raise ValueError(f"no workflow {name}" + (f" v{version}" if version else ""))
         with self.tx() as c:
-            if version and version != self.get_workflow(tenant, name)["version"]:
-                # re-publishing an older version makes it current
-                wf["status"] = status
-                c.execute("INSERT OR REPLACE INTO workflows VALUES (?,?,?,?,?,?,?)",
-                          (tenant, name, wf["version"], status, json.dumps(wf, ensure_ascii=False), "", time.time()))
-            else:
-                c.execute("UPDATE workflows SET status=?, updated=? WHERE tenant=? AND name=?",
-                          (status, time.time(), tenant, name))
-            c.execute("UPDATE workflow_versions SET status=? WHERE tenant=? AND name=? AND version=?",
-                      (status, tenant, name, wf["version"]))
-        return {"name": name, "version": wf["version"], "status": status}
+            head = self._wf_head(c, tenant, name)
+            if not head:
+                raise ValueError(f"no workflow {name}")
+            ver = version or (head["version"] if status == "published" else head["published_version"] or head["version"])
+            if not c.execute("SELECT 1 FROM workflow_versions WHERE tenant=? AND name=? AND version=?",
+                             (tenant, name, ver)).fetchone():
+                raise ValueError(f"no workflow {name} v{ver}")
+            now = time.time()
+            if status == "published":      # publish the latest (or the given, e.g. an older) version
+                c.execute("UPDATE workflow_versions SET status='superseded' WHERE tenant=? AND name=? AND status='published'",
+                          (tenant, name))
+                c.execute("UPDATE workflow_versions SET status='published' WHERE tenant=? AND name=? AND version=?",
+                          (tenant, name, ver))
+                c.execute("UPDATE workflows SET status='published', published_version=?, updated=? WHERE tenant=? AND name=?",
+                          (ver, now, tenant, name))
+            elif status == "draft":        # withdraw: nothing runs unattended any more
+                c.execute("UPDATE workflow_versions SET status='draft' WHERE tenant=? AND name=? AND status='published'",
+                          (tenant, name))
+                c.execute("UPDATE workflows SET status='draft', published_version=NULL, updated=? WHERE tenant=? AND name=?",
+                          (now, tenant, name))
+            else:                          # disabled: refuse every run until it is published again
+                c.execute("UPDATE workflows SET status='disabled', updated=? WHERE tenant=? AND name=?", (now, tenant, name))
+        return {"name": name, "version": ver, "status": status}
 
     def list_workflows(self, tenant: str) -> list[dict]:
         out = []
-        for r in self.q("SELECT data, status, created_by, updated FROM workflows WHERE tenant=? ORDER BY name", (tenant,)):
-            d = json.loads(r["data"])
-            out.append({"name": d["name"], "version": d.get("version"), "status": r["status"],
+        for r in self.q("SELECT name, version, published_version, status, created_by, updated FROM workflows "
+                        "WHERE tenant=? ORDER BY name", (tenant,)):
+            d = self.get_workflow(tenant, r["name"]) or {}
+            out.append({"name": r["name"], "version": d.get("version"), "status": r["status"],
+                        "latest_version": r["version"], "published_version": r["published_version"],
+                        "has_unpublished_draft": bool(r["published_version"] and r["version"] > r["published_version"]),
                         "description": d.get("description"), "params": d.get("params"),
                         "secret_params": d.get("secret_params", []), "start_url": d.get("start_url"),
                         "risky_steps": d.get("risky_steps", 0), "created_by": r["created_by"], "updated": r["updated"]})
@@ -226,7 +284,7 @@ class DB:
                                          "WHERE tenant=? AND name=? ORDER BY version DESC", (tenant, name))]
 
     def delete_workflow(self, tenant: str, name: str) -> bool:
-        # versions are kept for audit; only the head is removed
+        # versions are kept for audit; only the head is removed (a workflow re-created later continues the numbering)
         return self.x("DELETE FROM workflows WHERE tenant=? AND name=?", (tenant, name)) > 0
 
     # -------------------------------------------------------------- runs
@@ -379,12 +437,25 @@ class DB:
         return [{"host": r["host"], **json.loads(r["config"])} for r in self.q("SELECT * FROM sites WHERE tenant=?", (tenant,))]
 
     # -------------------------------------------------------------- retention
-    def purge(self, older_than_s: float) -> dict[str, int]:
+    def purge(self, older_than_s: float, audit_older_than_s: float | None = None) -> dict[str, int]:
+        """Run records and approvals follow WM_RETENTION_DAYS; the audit log has its own, longer period."""
         cut = time.time() - older_than_s
+        audit_cut = time.time() - max(audit_older_than_s if audit_older_than_s is not None else older_than_s, older_than_s)
         return {
             "runs": self.x("DELETE FROM runs WHERE created < ? AND status NOT IN ('queued','running')", (cut,)),
-            "audit": self.x("DELETE FROM audit WHERE ts < ?", (cut,)),
+            "audit": self.x("DELETE FROM audit WHERE ts < ?", (audit_cut,)),
             "approvals": self.x("DELETE FROM approvals WHERE created < ? AND status != 'pending'", (cut,)),
+        }
+
+    def reconcile_interrupted(self) -> dict[str, int]:
+        """After a restart no browser session exists: close what was in flight so nothing stays 'running' forever."""
+        now = time.time()
+        return {
+            "runs": self.x("UPDATE runs SET status='failed', error='interrupted: the service restarted while this run "
+                           "was in progress', finished=? WHERE status IN ('queued','running','needs_approval','needs_human')",
+                           (now,)),
+            "approvals": self.x("UPDATE approvals SET status='expired', decided=? WHERE status IN ('pending','approved')",
+                                (now,)),
         }
 
     def traces_in_use(self) -> set[str]:
