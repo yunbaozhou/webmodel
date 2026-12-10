@@ -450,3 +450,57 @@ def test_find_by_text_prefers_a_role_that_fits_the_action():
     assert find_by_text(kb, "Name", vis, action="click") == "e1"      # first exact match, nothing better suited
     assert find_by_text(kb, "Country", vis, action="select") == "e4"
     assert find_by_text(kb, "Name on Card", vis, action="fill") == "e3"
+
+
+# ---------------------------------------------------------------- Windows / cross-platform support
+def test_browser_candidates_per_platform():
+    from webmodel.analyzer import browser_candidates, chrome_path
+    win = {"PROGRAMFILES": r"C:\Program Files", "PROGRAMFILES(X86)": r"C:\Program Files (x86)",
+           "LOCALAPPDATA": r"C:\Users\me\AppData\Local"}
+    c = browser_candidates(win, "win32")
+    assert c[0] == r"C:\Program Files\Google\Chrome\Application\chrome.exe"
+    assert r"C:\Users\me\AppData\Local\Google\Chrome\Application\chrome.exe" in c     # per-user Chrome install
+    edge = [i for i, p in enumerate(c) if p.endswith("msedge.exe")]
+    chrome = [i for i, p in enumerate(c) if p.endswith("chrome.exe")]
+    assert edge and max(chrome) < min(edge)                       # Edge only when Chrome is not installed
+    assert browser_candidates(dict(win, WM_CHROME=r"D:\b\chrome.exe"), "win32")[0] == r"D:\b\chrome.exe"
+    assert browser_candidates({}, "win32") == []                  # nothing known: caller falls back to the download
+    assert "/usr/bin/google-chrome" in browser_candidates({}, "linux")
+    assert any("Google Chrome.app" in p for p in browser_candidates({}, "darwin"))
+    assert chrome_path({"WM_USE_BUNDLED": "1", "WM_CHROME": sys.executable}) is None
+    assert chrome_path({"WM_CHROME": sys.executable}) == sys.executable
+
+
+def test_private_file_and_vault_key(tmp_path):
+    import stat
+    from webmodel import security as S
+    f = tmp_path / "k.txt"
+    f.write_text("x")
+    os.chmod(f, 0o644)
+    assert S.private_file(f) is True
+    assert f.read_text() == "x"                                   # still readable by us on every system
+    if os.name != "nt":
+        assert stat.S_IMODE(f.stat().st_mode) == 0o600
+    assert S.private_file(tmp_path / "missing") is False          # reports failure instead of raising
+
+
+def test_unknown_time_zone_falls_back_to_local_time(monkeypatch):
+    from webmodel import scheduler
+    monkeypatch.setenv("WM_TZ", "Asia/Jakarta")
+    assert scheduler._tz() is not None        # needs the tzdata package on Windows: this is what the dependency is for
+    monkeypatch.setenv("WM_TZ", "Not/AZone")
+    assert scheduler._tz() is None
+    now = dt.datetime(2026, 12, 11, 9, 0).timestamp()
+    assert scheduler.next_run("0 9 * * *", now) > now
+
+
+def test_listed_download_paths_use_forward_slashes(tmp_path):
+    from webmodel import security as S
+    from webmodel.config import settings
+    from webmodel.engine import Engine
+    e = Engine()
+    p = S.Principal("u", "u1", "default", "admin")
+    d = settings().data / "downloads" / "default" / "datasets"
+    d.mkdir(parents=True)
+    (d / "flights.csv").write_text("a")
+    assert e.list_files(p)["downloads"] == ["datasets/flights.csv"]   # the same on Windows: it is used in URLs
