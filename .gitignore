@@ -15,3 +15,5 @@ console/node_modules/
 tests/realworld/.run/
 tests/realworld/inbox/
 tests/realworld/outbox/
+.pytest_cache/
+console/dist/

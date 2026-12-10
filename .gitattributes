@@ -1,0 +1,15 @@
+# Line endings are part of what makes these files work: keep them fixed on every system.
+* text=auto
+*.bat      text eol=crlf
+*.cmd      text eol=crlf
+*.command  text eol=lf
+*.sh       text eol=lf
+*.py       text eol=lf
+*.js       text eol=lf
+*.html     text eol=lf
+*.md       text eol=lf
+*.env      text eol=lf
+*.png      binary
+*.woff2    binary
+# generated console build: do not show in diffs
+webmodel/console/assets/** -diff linguist-generated
