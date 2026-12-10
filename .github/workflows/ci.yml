@@ -19,7 +19,6 @@ jobs:
         os: [ubuntu-latest, windows-latest, macos-latest]
     env:
       PYTHONUTF8: "1"
-      WM_TEST_TMP: ${{ runner.temp }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -38,6 +37,8 @@ jobs:
       - if: runner.os == 'Linux'
         run: playwright install --with-deps chromium && echo "WM_USE_BUNDLED=1" >> "$GITHUB_ENV"
       - name: unit + integration + console + local install helper
+        env:
+          WM_TEST_TMP: ${{ runner.temp }}    # the runner context is only available at step level
         run: python tests/run_all.py
       - name: test logs
         if: failure()
