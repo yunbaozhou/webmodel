@@ -45,9 +45,13 @@ r = wm.act(session_id=sid, steps=[{"action": "select", "target": "退款原因",
 print("狀態:", r["status"])
 if r.get("approval"):
     print("審批單號:", r["approval"]["approval_id"])
-    print("\n→ 現在去管理台「待審批」看截圖並批准（用 ADMIN_KEY 登錄）。")
+    print("\n→ 現在去管理台「審批」看截圖並批准（用 ADMIN_KEY 登錄）。")
     print(f"→ 批准後在這個窗口按回車，agent 會帶審批單號繼續。會話：{sid}")
-    input()
+    try:
+        input()
+    except EOFError:      # no keyboard (run by a script or CI): the demo ends at the approval
+        print("（沒有可輸入的窗口：演示停在審批這一步。到管理台批准後，重新運行本演示即可看到後半段。）")
+        raise SystemExit(0)
     r = wm.act(session_id=sid, steps=[{"action": "click", "target": "提交退款", "expect": {"text": "退款已提交"}},
                                       {"action": "extract_text", "target": "msg", "as": "msg"}],
                approval_id=r["approval"]["approval_id"])
