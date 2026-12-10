@@ -1,0 +1,802 @@
+{
+  "url": "http://127.0.0.1:8765/index.html",
+  "final_url": "http://127.0.0.1:8765/index.html",
+  "title": "演示：订单查询系统",
+  "analyzed_at": "2026-12-09T20:59:24",
+  "elements": {
+    "e1": {
+      "tag": "input",
+      "role": "textbox",
+      "name": "用户名",
+      "label": "用户名",
+      "html_id": "u",
+      "html_name": "username",
+      "required": true,
+      "in_form": true,
+      "box": [
+        355,
+        95,
+        185,
+        21
+      ],
+      "locators": [
+        {
+          "by": "role",
+          "role": "textbox",
+          "name": "用户名",
+          "exact": true
+        },
+        {
+          "by": "label",
+          "value": "用户名",
+          "exact": true
+        },
+        {
+          "by": "css",
+          "value": "#u"
+        },
+        {
+          "by": "css",
+          "value": "input[name=\"username\"]"
+        },
+        {
+          "by": "css",
+          "value": "#u"
+        }
+      ]
+    },
+    "e2": {
+      "tag": "input",
+      "role": "textbox",
+      "name": "密码",
+      "type": "password",
+      "label": "密码",
+      "html_id": "p",
+      "html_name": "password",
+      "required": true,
+      "in_form": true,
+      "box": [
+        339,
+        130,
+        185,
+        21
+      ],
+      "locators": [
+        {
+          "by": "role",
+          "role": "textbox",
+          "name": "密码",
+          "exact": true
+        },
+        {
+          "by": "label",
+          "value": "密码",
+          "exact": true
+        },
+        {
+          "by": "css",
+          "value": "#p"
+        },
+        {
+          "by": "css",
+          "value": "input[name=\"password\"]"
+        },
+        {
+          "by": "css",
+          "value": "#p"
+        }
+      ]
+    },
+    "e3": {
+      "tag": "input",
+      "role": "checkbox",
+      "name": "记住我",
+      "type": "checkbox",
+      "label": "记住我",
+      "html_name": "remember",
+      "in_form": true,
+      "box": [
+        307,
+        167,
+        13,
+        13
+      ],
+      "value": "on",
+      "locators": [
+        {
+          "by": "role",
+          "role": "checkbox",
+          "name": "记住我",
+          "exact": true
+        },
+        {
+          "by": "label",
+          "value": "记住我",
+          "exact": true
+        },
+        {
+          "by": "css",
+          "value": "input[name=\"remember\"]"
+        },
+        {
+          "by": "css",
+          "value": "#login > div:nth-of-type(3) > label > input"
+        }
+      ]
+    },
+    "e4": {
+      "tag": "button",
+      "role": "button",
+      "name": "登录",
+      "type": "submit",
+      "text": "登录",
+      "in_form": true,
+      "box": [
+        303,
+        196,
+        43,
+        25
+      ],
+      "locators": [
+        {
+          "by": "role",
+          "role": "button",
+          "name": "登录",
+          "exact": true
+        },
+        {
+          "by": "text",
+          "value": "登录",
+          "exact": true
+        },
+        {
+          "by": "css",
+          "value": "#login > button"
+        }
+      ]
+    },
+    "e5": {
+      "tag": "select",
+      "role": "combobox",
+      "name": "城市",
+      "label": "城市",
+      "html_id": "city",
+      "text": "请选择 北京 上海 广州",
+      "box": [
+        339,
+        236,
+        62,
+        19
+      ],
+      "options": [
+        {
+          "value": "",
+          "label": "请选择"
+        },
+        {
+          "value": "bj",
+          "label": "北京"
+        },
+        {
+          "value": "sh",
+          "label": "上海"
+        },
+        {
+          "value": "gz",
+          "label": "广州"
+        }
+      ],
+      "locators": [
+        {
+          "by": "role",
+          "role": "combobox",
+          "name": "城市",
+          "exact": true
+        },
+        {
+          "by": "label",
+          "value": "城市",
+          "exact": true
+        },
+        {
+          "by": "css",
+          "value": "#city"
+        },
+        {
+          "by": "css",
+          "value": "#city"
+        }
+      ]
+    },
+    "e6": {
+      "tag": "input",
+      "role": "textbox",
+      "name": "输入订单号搜索",
+      "placeholder": "输入订单号搜索",
+      "testid": "order-search",
+      "box": [
+        303,
+        269,
+        185,
+        21
+      ],
+      "locators": [
+        {
+          "by": "testid",
+          "value": "order-search"
+        },
+        {
+          "by": "role",
+          "role": "textbox",
+          "name": "输入订单号搜索",
+          "exact": true
+        },
+        {
+          "by": "placeholder",
+          "value": "输入订单号搜索",
+          "exact": true
+        },
+        {
+          "by": "css",
+          "value": "html > body > div:nth-of-type(2) > input"
+        }
+      ]
+    },
+    "e7": {
+      "tag": "button",
+      "role": "button",
+      "name": "搜索",
+      "type": "button",
+      "text": "搜索",
+      "box": [
+        492,
+        266,
+        43,
+        25
+      ],
+      "locators": [
+        {
+          "by": "role",
+          "role": "button",
+          "name": "搜索",
+          "exact": true
+        },
+        {
+          "by": "text",
+          "value": "搜索",
+          "exact": true
+        },
+        {
+          "by": "css",
+          "value": "html > body > div:nth-of-type(2) > button"
+        }
+      ]
+    },
+    "e8": {
+      "tag": "div",
+      "role": "generic-clickable",
+      "custom": true,
+      "name": "全部状态 ▾",
+      "text": "全部状态 ▾",
+      "box": [
+        355,
+        301,
+        98,
+        34
+      ],
+      "locators": [
+        {
+          "by": "text",
+          "value": "全部状态 ▾",
+          "exact": true
+        },
+        {
+          "by": "css",
+          "value": "#statusDD > div:nth-of-type(1)"
+        }
+      ]
+    },
+    "e9": {
+      "tag": "span",
+      "role": "tab",
+      "name": "基本信息",
+      "text": "基本信息",
+      "box": [
+        303,
+        345,
+        90,
+        38
+      ],
+      "locators": [
+        {
+          "by": "role",
+          "role": "tab",
+          "name": "基本信息",
+          "exact": true
+        },
+        {
+          "by": "text",
+          "value": "基本信息",
+          "exact": true
+        },
+        {
+          "by": "css",
+          "value": "html > body > div:nth-of-type(4) > span:nth-of-type(1)"
+        }
+      ]
+    },
+    "e10": {
+      "tag": "span",
+      "role": "tab",
+      "name": "高级筛选",
+      "text": "高级筛选",
+      "box": [
+        397,
+        345,
+        90,
+        38
+      ],
+      "locators": [
+        {
+          "by": "role",
+          "role": "tab",
+          "name": "高级筛选",
+          "exact": true
+        },
+        {
+          "by": "text",
+          "value": "高级筛选",
+          "exact": true
+        },
+        {
+          "by": "css",
+          "value": "html > body > div:nth-of-type(4) > span:nth-of-type(2)"
+        }
+      ]
+    },
+    "e11": {
+      "tag": "button",
+      "role": "button",
+      "name": "联系客服",
+      "type": "button",
+      "text": "联系客服",
+      "haspopup": "dialog",
+      "box": [
+        303,
+        454,
+        69,
+        25
+      ],
+      "locators": [
+        {
+          "by": "role",
+          "role": "button",
+          "name": "联系客服",
+          "exact": true
+        },
+        {
+          "by": "css",
+          "value": "html > body > div:nth-of-type(7) > button"
+        }
+      ]
+    },
+    "e12": {
+      "tag": "a",
+      "role": "link",
+      "name": "帮助文档",
+      "href": "#help",
+      "text": "帮助文档",
+      "box": [
+        376,
+        453,
+        64,
+        24
+      ],
+      "locators": [
+        {
+          "by": "role",
+          "role": "link",
+          "name": "帮助文档",
+          "exact": true
+        },
+        {
+          "by": "text",
+          "value": "帮助文档",
+          "exact": true
+        },
+        {
+          "by": "css",
+          "value": "html > body > div:nth-of-type(7) > a"
+        }
+      ]
+    },
+    "e13": {
+      "tag": "div",
+      "role": "output",
+      "name": "result",
+      "html_id": "result",
+      "box": [
+        303,
+        491,
+        760,
+        36
+      ],
+      "locators": [
+        {
+          "by": "css",
+          "value": "#result"
+        },
+        {
+          "by": "css",
+          "value": "#result"
+        }
+      ]
+    },
+    "e14": {
+      "tag": "div",
+      "role": "generic-clickable",
+      "custom": true,
+      "name": "待发货",
+      "text": "待发货",
+      "box": [
+        356,
+        336,
+        68,
+        32
+      ],
+      "locators": [
+        {
+          "by": "text",
+          "value": "待发货",
+          "exact": true
+        },
+        {
+          "by": "css",
+          "value": "#statusDD > div:nth-of-type(2) > div:nth-of-type(1)"
+        }
+      ]
+    },
+    "e15": {
+      "tag": "div",
+      "role": "generic-clickable",
+      "custom": true,
+      "name": "已发货",
+      "text": "已发货",
+      "box": [
+        356,
+        368,
+        68,
+        32
+      ],
+      "locators": [
+        {
+          "by": "text",
+          "value": "已发货",
+          "exact": true
+        },
+        {
+          "by": "css",
+          "value": "#statusDD > div:nth-of-type(2) > div:nth-of-type(2)"
+        }
+      ]
+    },
+    "e16": {
+      "tag": "div",
+      "role": "generic-clickable",
+      "custom": true,
+      "name": "已完成",
+      "text": "已完成",
+      "box": [
+        356,
+        400,
+        68,
+        32
+      ],
+      "locators": [
+        {
+          "by": "text",
+          "value": "已完成",
+          "exact": true
+        },
+        {
+          "by": "css",
+          "value": "#statusDD > div:nth-of-type(2) > div:nth-of-type(3)"
+        }
+      ]
+    },
+    "e17": {
+      "tag": "input",
+      "role": "textbox",
+      "name": "起始日期",
+      "type": "date",
+      "label": "起始日期",
+      "html_name": "from",
+      "box": [
+        384,
+        410,
+        125,
+        21
+      ],
+      "locators": [
+        {
+          "by": "role",
+          "role": "textbox",
+          "name": "起始日期",
+          "exact": true
+        },
+        {
+          "by": "label",
+          "value": "起始日期",
+          "exact": true
+        },
+        {
+          "by": "css",
+          "value": "input[name=\"from\"]"
+        },
+        {
+          "by": "css",
+          "value": "#panel1 > label:nth-of-type(1) > input"
+        }
+      ]
+    },
+    "e18": {
+      "tag": "input",
+      "role": "textbox",
+      "name": "结束日期",
+      "type": "date",
+      "label": "结束日期",
+      "html_name": "to",
+      "box": [
+        580,
+        410,
+        125,
+        21
+      ],
+      "locators": [
+        {
+          "by": "role",
+          "role": "textbox",
+          "name": "结束日期",
+          "exact": true
+        },
+        {
+          "by": "label",
+          "value": "结束日期",
+          "exact": true
+        },
+        {
+          "by": "css",
+          "value": "input[name=\"to\"]"
+        },
+        {
+          "by": "css",
+          "value": "#panel1 > label:nth-of-type(2) > input"
+        }
+      ]
+    },
+    "e19": {
+      "tag": "input",
+      "role": "radio",
+      "name": "升序",
+      "type": "radio",
+      "label": "升序",
+      "html_name": "sort",
+      "box": [
+        714,
+        412,
+        13,
+        13
+      ],
+      "value": "asc",
+      "locators": [
+        {
+          "by": "role",
+          "role": "radio",
+          "name": "升序",
+          "exact": true
+        },
+        {
+          "by": "label",
+          "value": "升序",
+          "exact": true
+        },
+        {
+          "by": "css",
+          "value": "#panel1 > label:nth-of-type(3) > input"
+        }
+      ]
+    },
+    "e20": {
+      "tag": "input",
+      "role": "radio",
+      "name": "降序",
+      "type": "radio",
+      "label": "降序",
+      "html_name": "sort",
+      "box": [
+        774,
+        412,
+        13,
+        13
+      ],
+      "value": "desc",
+      "locators": [
+        {
+          "by": "role",
+          "role": "radio",
+          "name": "降序",
+          "exact": true
+        },
+        {
+          "by": "label",
+          "value": "降序",
+          "exact": true
+        },
+        {
+          "by": "css",
+          "value": "#panel1 > label:nth-of-type(4) > input"
+        }
+      ]
+    },
+    "e21": {
+      "tag": "textarea",
+      "role": "textbox",
+      "name": "问题描述",
+      "label": "问题描述",
+      "html_name": "question",
+      "box": [
+        359,
+        262,
+        182,
+        36
+      ],
+      "locators": [
+        {
+          "by": "role",
+          "role": "textbox",
+          "name": "问题描述",
+          "exact": true
+        },
+        {
+          "by": "label",
+          "value": "问题描述",
+          "exact": true
+        },
+        {
+          "by": "css",
+          "value": "textarea[name=\"question\"]"
+        },
+        {
+          "by": "css",
+          "value": "#modal > label > textarea"
+        }
+      ]
+    },
+    "e22": {
+      "tag": "button",
+      "role": "button",
+      "name": "发送",
+      "type": "button",
+      "text": "发送",
+      "box": [
+        544,
+        280,
+        43,
+        25
+      ],
+      "locators": [
+        {
+          "by": "role",
+          "role": "button",
+          "name": "发送",
+          "exact": true
+        },
+        {
+          "by": "text",
+          "value": "发送",
+          "exact": true
+        },
+        {
+          "by": "css",
+          "value": "#modal > button:nth-of-type(1)"
+        }
+      ]
+    },
+    "e23": {
+      "tag": "button",
+      "role": "button",
+      "name": "关闭",
+      "type": "button",
+      "text": "关闭",
+      "box": [
+        591,
+        280,
+        43,
+        25
+      ],
+      "locators": [
+        {
+          "by": "role",
+          "role": "button",
+          "name": "关闭",
+          "exact": true
+        },
+        {
+          "by": "text",
+          "value": "关闭",
+          "exact": true
+        },
+        {
+          "by": "css",
+          "value": "#modal > button:nth-of-type(2)"
+        }
+      ]
+    }
+  },
+  "states": [
+    {
+      "id": "S0",
+      "desc": "initial page",
+      "url": "http://127.0.0.1:8765/index.html",
+      "elements": [
+        "e1",
+        "e2",
+        "e3",
+        "e4",
+        "e5",
+        "e6",
+        "e7",
+        "e8",
+        "e9",
+        "e10",
+        "e11",
+        "e12",
+        "e13"
+      ]
+    },
+    {
+      "id": "S1",
+      "from": "S0",
+      "trigger": {
+        "element": "e8",
+        "action": "click"
+      },
+      "desc": "after click e8 generic-clickable \"全部状态 ▾\"",
+      "elements": [
+        "e14",
+        "e15",
+        "e16"
+      ]
+    },
+    {
+      "id": "S2",
+      "from": "S0",
+      "trigger": {
+        "element": "e10",
+        "action": "click"
+      },
+      "desc": "after click e10 tab \"高级筛选\"",
+      "elements": [
+        "e17",
+        "e18",
+        "e19",
+        "e20"
+      ]
+    },
+    {
+      "id": "S3",
+      "from": "S0",
+      "trigger": {
+        "element": "e11",
+        "action": "click"
+      },
+      "desc": "after click e11 button \"联系客服\"",
+      "elements": [
+        "e21",
+        "e22",
+        "e23"
+      ]
+    }
+  ],
+  "navigations": []
+}

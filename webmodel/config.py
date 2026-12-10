@@ -1,0 +1,83 @@
+"""All settings, from environment variables (12-factor). See OPERATIONS.md for the full table."""
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+
+
+def _b(name: str, default: bool) -> bool:
+    v = os.environ.get(name)
+    return default if v is None else v.strip().lower() in ("1", "true", "yes", "on")
+
+
+def _i(name: str, default: int) -> int:
+    try:
+        return int(os.environ.get(name, default))
+    except ValueError:
+        return default
+
+
+def _list(name: str) -> list[str]:
+    return [x.strip().lower() for x in os.environ.get(name, "").split(",") if x.strip()]
+
+
+@dataclass
+class Settings:
+    data: Path = field(default_factory=lambda: Path(os.environ.get("WM_DATA", "wm_data")).resolve())
+    host: str = field(default_factory=lambda: os.environ.get("WM_HOST", "127.0.0.1"))
+    port: int = field(default_factory=lambda: _i("WM_PORT", 8800))
+    legacy_token: str | None = field(default_factory=lambda: os.environ.get("WM_API_TOKEN"))
+    dev_mode: bool = field(default_factory=lambda: _b("WM_DEV", False))
+
+    # network guard
+    allowed_hosts: list[str] = field(default_factory=lambda: _list("WM_ALLOWED_HOSTS"))
+    block_private: bool = field(default_factory=lambda: _b("WM_BLOCK_PRIVATE", True))
+
+    # browser / sessions
+    headless: bool = field(default_factory=lambda: not _b("WM_HEADED", False))
+    max_sessions: int = field(default_factory=lambda: _i("WM_MAX_SESSIONS", 8))
+    max_sessions_per_user: int = field(default_factory=lambda: _i("WM_MAX_SESSIONS_PER_USER", 3))
+    idle_timeout: int = field(default_factory=lambda: _i("WM_IDLE_TIMEOUT", 900))
+    step_timeout_ms: int = field(default_factory=lambda: _i("WM_STEP_TIMEOUT_MS", 8000))
+    max_steps_per_call: int = field(default_factory=lambda: _i("WM_MAX_STEPS_PER_CALL", 60))
+    max_elements: int = field(default_factory=lambda: _i("WM_MAX_ELEMENTS", 400))
+
+    # safety
+    approval_mode: str = field(default_factory=lambda: os.environ.get("WM_APPROVAL_MODE", "risky"))  # off|risky|writes
+    heal_mode: str = field(default_factory=lambda: os.environ.get("WM_HEAL_MODE", "safe"))  # auto|safe|off
+    dialog_policy: str = field(default_factory=lambda: os.environ.get("WM_DIALOG_POLICY", "dismiss"))  # dismiss|accept
+    approval_ttl_s: int = field(default_factory=lambda: _i("WM_APPROVAL_TTL", 3600))
+    risky_words: str = field(default_factory=lambda: os.environ.get("WM_RISKY_WORDS", ""))  # extra regex alternatives
+
+    # ops
+    workers: int = field(default_factory=lambda: _i("WM_WORKERS", 4))
+    rate_limit_per_min: int = field(default_factory=lambda: _i("WM_RATE_LIMIT", 240))
+    trace_mode: str = field(default_factory=lambda: os.environ.get("WM_TRACE", "on_failure"))  # off|on_failure|always
+    retention_days: int = field(default_factory=lambda: _i("WM_RETENTION_DAYS", 14))
+    webhook_url: str | None = field(default_factory=lambda: os.environ.get("WM_WEBHOOK_URL"))
+    log_json: bool = field(default_factory=lambda: _b("WM_LOG_JSON", True))
+    secret_key: str | None = field(default_factory=lambda: os.environ.get("WM_SECRET_KEY"))
+
+    def dirs(self):
+        for d in ("traces", "shots", "states", "uploads", "downloads"):
+            (self.data / d).mkdir(parents=True, exist_ok=True)
+        return self
+
+
+_settings: Settings | None = None
+
+
+def settings() -> Settings:
+    global _settings
+    if _settings is None:
+        _settings = Settings()
+        _settings.data.mkdir(parents=True, exist_ok=True)
+        _settings.dirs()
+    return _settings
+
+
+def reset_settings():
+    """Tests: re-read the environment."""
+    global _settings
+    _settings = None

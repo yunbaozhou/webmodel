@@ -1,0 +1,30 @@
+{
+  "instruction": "在订单号搜索框输入SO-2024-001，状态选择已发货，点击搜索，返回结果",
+  "planner": "rules",
+  "notes": "",
+  "steps": [
+    {
+      "action": "fill",
+      "element": "e6",
+      "value": "SO-2024-001"
+    },
+    {
+      "action": "click",
+      "element": "e8",
+      "auto": "open state S1"
+    },
+    {
+      "action": "click",
+      "element": "e15"
+    },
+    {
+      "action": "click",
+      "element": "e7"
+    },
+    {
+      "action": "extract_text",
+      "element": "e13",
+      "as": "result"
+    }
+  ]
+}

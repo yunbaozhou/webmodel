@@ -1,0 +1,46 @@
+<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><title>组件实验室</title>
+<style>
+ body{font-family:sans-serif;max-width:900px;margin:30px auto}
+ .sel{display:inline-block;border:1px solid #999;padding:4px 10px;min-width:140px;cursor:pointer}
+ .portal{position:absolute;background:#fff;border:1px solid #999;box-shadow:0 2px 8px #0003;z-index:10}
+ .portal li{list-style:none;padding:4px 12px;cursor:pointer} .portal ul{margin:0;padding:4px 0}
+ #notice{position:fixed;inset:0;background:#0006;display:none;z-index:50}
+ #notice .box{background:#fff;width:360px;margin:120px auto;padding:20px}
+ #cookie{position:fixed;bottom:0;left:0;right:0;background:#222;color:#fff;padding:10px;z-index:40}
+ .list{height:150px;overflow:auto;border:1px solid #ccc}
+ .row{margin:12px 0}
+</style></head><body>
+<h1>组件实验室</h1>
+<div class="row"><label id="lbl_type">工单类型</label>
+  <div class="sel el-select" role="combobox" aria-labelledby="lbl_type" aria-haspopup="listbox" aria-expanded="false" tabindex="0" onclick="openPortal(this)">请选择</div></div>
+<div class="row"><label for="date">截止日期</label> <input id="date" readonly placeholder="选择日期" onclick="this.dataset.opened=1"></div>
+<div class="row"><label for="title">标题</label> <input id="title"></div>
+<div class="row"><label for="att">附件</label> <input id="att" type="file"></div>
+<div class="row"><button type="button" onclick="save()">保存工单</button>
+  <button type="button" onclick="if(confirm('确定删除这条记录吗？')){out('记录已删除')}else{out('取消删除')}">删除记录</button>
+  <button type="button" onclick="fetch('/api/stats',{method:'POST'}).catch(()=>{});out('统计已刷新')">刷新统计</button>
+  <a href="report.csv" download>下载报表</a></div>
+<div class="row"><b>客户列表</b><div class="list" id="list"></div></div>
+<table id="tbl"><caption>工单</caption><tr><th>编号</th><th>标题</th><th>状态</th></tr>
+<tr><td>T-1</td><td>打印机坏了</td><td>处理中</td></tr><tr><td>T-2</td><td>无法登录</td><td>已关闭</td></tr></table>
+<div id="wizard" class="row"><div id="step1"><label for="w_name">联系人</label> <input id="w_name"> <button type="button" onclick="nextStep()">下一步</button></div></div>
+<p id="out" role="status"></p>
+<div id="notice"><div class="box" role="dialog" aria-label="系统公告"><p>系统将于今晚维护。</p><button type="button" onclick="document.getElementById('notice').style.display='none'">我知道了</button></div></div>
+<div id="cookie">本站使用 Cookie。<button type="button" onclick="this.parentNode.remove()">拒绝</button> <button type="button" onclick="this.parentNode.remove()">接受全部</button></div>
+<script>
+ const out = t => document.getElementById('out').textContent = t;
+ function openPortal(el){ document.querySelectorAll('.portal').forEach(p=>p.remove());
+   el.setAttribute('aria-expanded','true');
+   const p=document.createElement('div'); p.className='portal el-select-dropdown'; const r=el.getBoundingClientRect();
+   p.style.left=r.left+'px'; p.style.top=(r.bottom+window.scrollY)+'px';
+   p.innerHTML='<ul role="listbox">'+['硬件故障','账号问题','网络问题'].map(x=>`<li role="option" class="el-select-dropdown__item">${x}</li>`).join('')+'</ul>';
+   p.onclick=e=>{ if(e.target.tagName==='LI'){ el.textContent=e.target.textContent; el.setAttribute('aria-expanded','false'); p.remove(); } };
+   document.body.appendChild(p); }
+ function save(){ const att=document.getElementById('att').files[0];
+   out(`已保存：${document.querySelector('.sel').textContent}｜${document.getElementById('date').value}｜${document.getElementById('title').value}｜附件:${att?att.name:'无'}`); }
+ function nextStep(){ const n=document.getElementById('w_name').value;
+   document.getElementById('wizard').innerHTML='<div id="step2"><label for="w_phone">联系电话</label> <input id="w_phone"> <button type="button" onclick="finish(\''+n+'\')">完成</button></div>'; }
+ function finish(n){ out('向导完成：'+n+' / '+document.getElementById('w_phone').value); }
+ const list=document.getElementById('list'); for(let i=1;i<=200;i++){ const d=document.createElement('div'); d.textContent='客户 '+i+(i===150?'（VIP）':''); list.appendChild(d); }
+ setTimeout(()=>{ document.getElementById('notice').style.display='block'; }, 1200);
+</script></body></html>

@@ -1,0 +1,211 @@
+// Injected into every frame. Collects interactive elements, tags them with
+// data-wm-id so Python can verify that each candidate locator resolves to
+// exactly this element. Returns a JSON-serialisable list.
+(prefix) => {
+  const INTERACTIVE_ROLES = new Set([
+    'button', 'link', 'textbox', 'searchbox', 'combobox', 'listbox', 'option',
+    'checkbox', 'radio', 'switch', 'slider', 'spinbutton', 'tab', 'menuitem',
+    'menuitemcheckbox', 'menuitemradio', 'treeitem', 'gridcell'
+  ]);
+
+  const isVisible = (el) => {
+    const r = el.getBoundingClientRect();
+    if (r.width < 1 || r.height < 1) return false;
+    const s = getComputedStyle(el);
+    if (s.visibility === 'hidden' || s.display === 'none' || parseFloat(s.opacity) === 0) return false;
+    return true;
+  };
+
+  const text = (s) => (s || '').replace(/\s+/g, ' ').trim();
+
+  const implicitRole = (el) => {
+    const tag = el.tagName.toLowerCase();
+    const type = (el.getAttribute('type') || '').toLowerCase();
+    if (tag === 'a' && el.hasAttribute('href')) return 'link';
+    if (tag === 'button' || tag === 'summary') return 'button';
+    if (tag === 'select') return (el.multiple || el.size > 1) ? 'listbox' : 'combobox';
+    if (tag === 'textarea') return 'textbox';
+    if (tag === 'input') {
+      if (['button', 'submit', 'reset', 'image'].includes(type)) return 'button';
+      if (type === 'checkbox') return 'checkbox';
+      if (type === 'radio') return 'radio';
+      if (type === 'range') return 'slider';
+      if (type === 'number') return 'spinbutton';
+      if (type === 'search') return 'searchbox';
+      if (type === 'file') return 'button';
+      if (el.hasAttribute('list')) return 'combobox';
+      return 'textbox';
+    }
+    if (el.isContentEditable) return 'textbox';
+    return null;
+  };
+
+  const labelText = (el) => {
+    const parts = [];
+    if (el.labels && el.labels.length) {
+      for (const l of el.labels) {
+        // label text without the text of nested controls
+        const clone = l.cloneNode(true);
+        clone.querySelectorAll('input,select,textarea,button').forEach(n => n.remove());
+        parts.push(text(clone.textContent));
+      }
+    }
+    return text(parts.join(' '));
+  };
+
+  const accName = (el) => {
+    const al = el.getAttribute('aria-label');
+    if (al && text(al)) return text(al);
+    const lb = el.getAttribute('aria-labelledby');
+    if (lb) {
+      const t = lb.split(/\s+/).map(id => {
+        const n = el.getRootNode().getElementById ? el.getRootNode().getElementById(id) : document.getElementById(id);
+        return n ? text(n.textContent) : '';
+      }).join(' ');
+      if (text(t)) return text(t);
+    }
+    const lab = labelText(el);
+    if (lab) return lab;
+    const tag = el.tagName.toLowerCase();
+    const type = (el.getAttribute('type') || '').toLowerCase();
+    if (tag === 'input' && ['button', 'submit', 'reset'].includes(type)) return text(el.value || type);
+    if (tag === 'input' && type === 'image') return text(el.alt || 'Submit');
+    if (['input', 'textarea'].includes(tag)) {
+      if (el.placeholder) return text(el.placeholder);
+      if (el.title) return text(el.title);
+      return '';
+    }
+    if (tag === 'select') return text(el.title || '');
+    let t = text(el.innerText || el.textContent);
+    if (!t) {
+      const img = el.querySelector('img[alt]');
+      if (img) t = text(img.alt);
+    }
+    if (!t && el.title) t = text(el.title);
+    return t.slice(0, 120);
+  };
+
+  const cssPath = (el) => {
+    const parts = [];
+    let cur = el;
+    while (cur && cur.nodeType === 1 && parts.length < 8) {
+      let part = cur.tagName.toLowerCase();
+      if (cur.id && /^[A-Za-z][\w-]*$/.test(cur.id) && !/\d{3,}/.test(cur.id)) {
+        parts.unshift('#' + cur.id);
+        break;
+      }
+      const parent = cur.parentElement;
+      if (parent) {
+        const same = [...parent.children].filter(c => c.tagName === cur.tagName);
+        if (same.length > 1) part += `:nth-of-type(${same.indexOf(cur) + 1})`;
+      }
+      parts.unshift(part);
+      cur = parent;
+    }
+    return parts.join(' > ');
+  };
+
+  // Walk the DOM including open shadow roots.
+  const all = [];
+  const walk = (root) => {
+    for (const el of root.querySelectorAll('*')) {
+      all.push(el);
+      if (el.shadowRoot) walk(el.shadowRoot);
+    }
+  };
+  walk(document);
+
+  const seen = new Set();
+  const out = [];
+  let i = 0;
+  for (const el of all) {
+    const tag = el.tagName.toLowerCase();
+    if (['script', 'style', 'noscript', 'template', 'svg', 'path', 'option', 'html', 'body'].includes(tag)) continue;
+    if (tag === 'input' && (el.type || '').toLowerCase() === 'hidden') continue;
+    const explicit = el.getAttribute('role');
+    let role = explicit && INTERACTIVE_ROLES.has(explicit) ? explicit : implicitRole(el);
+    let custom = false;
+    if (!role) {
+      // Custom widgets: onclick / tabindex / pointer cursor that the parent does not already have.
+      const s = getComputedStyle(el);
+      const pointer = s.cursor === 'pointer' && (!el.parentElement || getComputedStyle(el.parentElement).cursor !== 'pointer');
+      const tabbable = el.hasAttribute('tabindex') && el.tabIndex >= 0;
+      if (el.hasAttribute('onclick') || tabbable || pointer) {
+        if (!text(el.innerText) && !el.querySelector('img,svg')) continue;
+        role = 'generic-clickable';
+        custom = true;
+      }
+    }
+    if (!role) continue;
+    // Skip clickable containers whose clickable descendants were/will be captured.
+    if (custom && el.querySelector('a[href],button,input,select,textarea,[role=button],[role=link]')) continue;
+    if (!isVisible(el)) continue;
+    if (seen.has(el)) continue;
+    seen.add(el);
+
+    const id = `${prefix}${++i}`;
+    el.setAttribute('data-wm-id', id);
+    const r = el.getBoundingClientRect();
+    // container context for repeated controls (table rows, list items, cards)
+    const cont = el.closest('tr,li,[role=row],[role=listitem],article');
+    let ctx = null, rowKey = null, contRole = null;
+    if (cont) {
+      ctx = text(cont.innerText).slice(0, 80);
+      const tag2 = cont.tagName.toLowerCase();
+      contRole = cont.getAttribute('role') || (tag2 === 'tr' ? 'row' : tag2 === 'li' ? 'listitem' : null);
+      const firstCell = tag2 === 'tr' ? cont.querySelector('td,th') : null;
+      rowKey = text(firstCell ? firstCell.innerText : '').slice(0, 40) || ctx.split(' ')[0];
+    }
+    const info = {
+      wm_id: id,
+      tag,
+      role,
+      custom,
+      name: accName(el),
+      type: (el.getAttribute('type') || '').toLowerCase() || null,
+      label: labelText(el) || null,
+      placeholder: el.getAttribute('placeholder'),
+      html_id: el.id || null,
+      html_name: el.getAttribute('name'),
+      testid: el.getAttribute('data-testid') || el.getAttribute('data-test') || el.getAttribute('data-qa'),
+      href: tag === 'a' ? el.getAttribute('href') : null,
+      text: text(el.innerText || '').slice(0, 120) || null,
+      required: el.required || el.getAttribute('aria-required') === 'true' || false,
+      disabled: el.disabled || el.getAttribute('aria-disabled') === 'true' || false,
+      expanded: el.getAttribute('aria-expanded'),
+      haspopup: el.getAttribute('aria-haspopup'),
+      in_form: !!el.closest('form'),
+      in_shadow: el.getRootNode() !== document,
+      css: cssPath(el),
+      box: [Math.round(r.x), Math.round(r.y), Math.round(r.width), Math.round(r.height)],
+      context: ctx, row_key: rowKey, container_role: contRole,
+    };
+    if (tag === 'select') {
+      info.options = [...el.options].map(o => ({ value: o.value, label: text(o.textContent) }));
+      info.value = el.value;
+    } else if (role === 'checkbox' || role === 'radio' || role === 'switch') {
+      info.checked = el.checked ?? (el.getAttribute('aria-checked') === 'true');
+      if (tag === 'input') info.value = el.value;
+    } else if (tag === 'input' || tag === 'textarea') {
+      info.value = el.type === 'password' ? null : (el.value || null);
+    }
+    out.push(info);
+  }
+  // Output regions: where results show up (live regions, alerts, tables, <output>).
+  for (const el of all) {
+    if (seen.has(el)) continue;
+    if (!el.matches('[aria-live],[role=alert],[role=status],[role=log],output,table')) continue;
+    if (el.tagName.toLowerCase() === 'table' && !isVisible(el)) continue;
+    seen.add(el);
+    const id = `${prefix}${++i}`;
+    el.setAttribute('data-wm-id', id);
+    const cap = el.tagName.toLowerCase() === 'table' && el.querySelector('caption');
+    out.push({
+      wm_id: id, tag: el.tagName.toLowerCase(), role: 'output', custom: false,
+      name: text(el.getAttribute('aria-label') || (cap && cap.textContent) || el.id || el.getAttribute('role') || 'output'),
+      html_id: el.id || null, text: text(el.innerText || '').slice(0, 120) || null,
+      css: cssPath(el), box: (() => { const r = el.getBoundingClientRect(); return [Math.round(r.x), Math.round(r.y), Math.round(r.width), Math.round(r.height)]; })(),
+    });
+  }
+  return { url: location.href, title: document.title, elements: out };
+}

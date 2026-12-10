@@ -1,0 +1,12 @@
+# secrets and local state: never commit
+keys.txt
+wm_data/
+backups/
+*.log
+.*.pid
+.venv/
+__pycache__/
+*.egg-info/
+.pytest_cache/
+.DS_Store
+.acltest

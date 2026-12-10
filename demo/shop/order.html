@@ -1,0 +1,18 @@
+<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><title>商家后台 - 订单详情</title></head>
+<body style="font-family:sans-serif;max-width:760px;margin:40px auto">
+<h1>订单详情 <span id="oid"></span></h1>
+<p>商品：<span id="item"></span></p>
+<button type="button" aria-haspopup="dialog" onclick="document.getElementById('dlg').hidden=false">申请退款</button>
+<a href="dashboard.html">返回列表</a>
+<div id="dlg" role="dialog" aria-label="退款" hidden style="border:1px solid #333;padding:12px;margin-top:10px">
+  <label for="reason">退款原因</label>
+  <select id="reason"><option value="">请选择</option><option>质量问题</option><option>不想要了</option><option>发错货</option></select>
+  <label>备注 <textarea id="note"></textarea></label>
+  <button type="button" onclick="document.getElementById('msg').textContent='退款已提交：订单'+orderId+'，原因：'+document.getElementById('reason').value+'，备注：'+document.getElementById('note').value; document.getElementById('dlg').hidden=true">提交退款</button>
+</div>
+<p id="msg" role="status"></p>
+<script>
+const orderId = new URLSearchParams(location.search).get('id');
+document.getElementById('oid').textContent = orderId;
+document.getElementById('item').textContent = {1001:'机械键盘',1002:'显示器',1003:'鼠标垫'}[orderId] || '未知';
+</script></body></html>

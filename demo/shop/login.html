@@ -1,0 +1,10 @@
+<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><title>商家后台 - 登录</title></head>
+<body style="font-family:sans-serif;max-width:480px;margin:40px auto">
+<h1>商家后台</h1>
+<form onsubmit="event.preventDefault(); if(!document.getElementById('u').value){document.getElementById('err').textContent='请输入账号';return;} sessionStorage.setItem('user', document.getElementById('u').value); location.href='dashboard.html';">
+  <p><label for="u">账号</label> <input id="u" name="account"></p>
+  <p><label for="p">密码</label> <input id="p" name="pwd" type="password"></p>
+  <button type="submit">登录</button>
+</form>
+<p id="err" role="alert" style="color:red"></p>
+</body></html>

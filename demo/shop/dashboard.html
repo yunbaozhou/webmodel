@@ -1,0 +1,15 @@
+<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><title>商家后台 - 订单列表</title></head>
+<body style="font-family:sans-serif;max-width:760px;margin:40px auto">
+<h1>订单列表</h1><p>当前用户：<span id="who"></span></p>
+<p><input placeholder="按商品名筛选" id="q"> <button type="button" onclick="filter()">筛选</button></p>
+<table id="orders" border="1" cellpadding="6"><caption>订单</caption>
+<thead><tr><th>订单号</th><th>商品</th><th>状态</th><th>操作</th></tr></thead><tbody></tbody></table>
+<script>
+if(!sessionStorage.getItem('user')){location.href='login.html?expired=1';}
+document.getElementById('who').textContent = sessionStorage.getItem('user') || '未登录';
+const data = [[1001,'机械键盘','已发货'],[1002,'显示器','待发货'],[1003,'鼠标垫','已完成']];
+function render(rows){ document.querySelector('tbody').innerHTML = rows.map(r =>
+  `<tr><td>${r[0]}</td><td>${r[1]}</td><td>${r[2]}</td><td><a href="order.html?id=${r[0]}">查看</a></td></tr>`).join(''); }
+function filter(){ const q=document.getElementById('q').value; render(data.filter(r=>r[1].includes(q))); }
+render(data);
+</script></body></html>

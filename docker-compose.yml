@@ -1,0 +1,26 @@
+# First start:
+#   docker compose run --rm webmodel webmodel user add admin --role admin     (copy the printed key)
+#   docker compose up -d
+services:
+  webmodel:
+    build: .
+    ports:
+      - "127.0.0.1:8800:8800"        # put a TLS reverse proxy (nginx/caddy) in front for remote access
+    environment:
+      WM_ALLOWED_HOSTS: ${WM_ALLOWED_HOSTS:?set WM_ALLOWED_HOSTS, e.g. erp.mycorp.com,oa.mycorp.com}
+      WM_APPROVAL_MODE: ${WM_APPROVAL_MODE:-risky}
+      WM_HEAL_MODE: ${WM_HEAL_MODE:-safe}
+      WM_MAX_SESSIONS: ${WM_MAX_SESSIONS:-8}
+      WM_WORKERS: ${WM_WORKERS:-4}
+      WM_WEBHOOK_URL: ${WM_WEBHOOK_URL:-}
+      WM_SECRET_KEY: ${WM_SECRET_KEY:-}          # recommended: keep the vault key outside the data volume
+      WM_TZ: ${WM_TZ:-Asia/Shanghai}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_BASE_URL: ${OPENAI_BASE_URL:-}
+      WM_MODEL: ${WM_MODEL:-}
+    volumes:
+      - ./wm_data:/data
+    shm_size: "1gb"
+    mem_limit: 4g
+    restart: unless-stopped

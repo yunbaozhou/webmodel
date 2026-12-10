@@ -1,0 +1,161 @@
+"""Scheduled workflow runs and page monitors (cron syntax, server time zone or WM_TZ)."""
+from __future__ import annotations
+
+import asyncio
+import datetime as dt
+import os
+import time
+
+from . import security as S
+from .obs import log, warn
+
+try:
+    from zoneinfo import ZoneInfo
+except ImportError:  # pragma: no cover
+    ZoneInfo = None
+
+
+def _tz():
+    name = os.environ.get("WM_TZ")
+    return ZoneInfo(name) if name and ZoneInfo else None
+
+
+def _field(spec: str, lo: int, hi: int) -> set[int]:
+    out: set[int] = set()
+    for part in spec.split(","):
+        step = 1
+        if "/" in part:
+            part, st = part.split("/", 1)
+            step = int(st)
+            if step < 1:
+                raise ValueError("bad step")
+        if part in ("*", ""):
+            a, b = lo, hi
+        elif "-" in part:
+            a, b = (int(x) for x in part.split("-", 1))
+        else:
+            a = b = int(part)
+        if a < lo or b > hi or a > b:
+            raise ValueError(f"cron value out of range {lo}-{hi}: {part}")
+        out.update(range(a, b + 1, step))
+    return out
+
+
+def parse_cron(expr: str):
+    f = expr.split()
+    if len(f) != 5:
+        raise ValueError("cron needs 5 fields: minute hour day-of-month month day-of-week")
+    m, h, dom, mon, dow = (_field(f[0], 0, 59), _field(f[1], 0, 23), _field(f[2], 1, 31),
+                          _field(f[3], 1, 12), _field(f[4].replace("7", "0"), 0, 6))
+    return m, h, dom, mon, dow, f[2] == "*", f[4] == "*"
+
+
+def next_run(expr: str, after: float | None = None) -> float:
+    m, h, dom, mon, dow, dom_any, dow_any = parse_cron(expr)
+    tz = _tz()
+    t = dt.datetime.fromtimestamp(after or time.time(), tz).replace(second=0, microsecond=0) + dt.timedelta(minutes=1)
+    for _ in range(366 * 24 * 60):
+        cron_dow = (t.weekday() + 1) % 7  # cron: 0 = Sunday
+        day_ok = (t.day in dom and cron_dow in dow) if not (dom_any or dow_any) else \
+                 ((t.day in dom) if not dom_any else True) and ((cron_dow in dow) if not dow_any else True)
+        if t.month in mon and day_ok and t.hour in h and t.minute in m:
+            return t.timestamp()
+        if t.month not in mon or not day_ok:
+            t = (t + dt.timedelta(days=1)).replace(hour=0, minute=0)
+        elif t.hour not in h:
+            t = (t + dt.timedelta(hours=1)).replace(minute=0)
+        else:
+            t += dt.timedelta(minutes=1)
+    raise ValueError("cron expression never fires")
+
+
+class Scheduler:
+    def __init__(self, engine):
+        self.e = engine
+        self.task: asyncio.Task | None = None
+
+    def create(self, p: S.Principal, name: str, kind: str, target: str, cron: str, params: dict | None = None) -> dict:
+        p.require("admin")
+        if kind not in ("workflow", "monitor"):
+            raise ValueError("kind: workflow|monitor")
+        nr = next_run(cron)
+        if kind == "workflow":
+            wf = self.e.get_workflow(p, target)
+            if wf.get("status") != "published":
+                raise ValueError("only published workflows can be scheduled (they run unattended)")
+            self.e._check_params(p, wf, params)
+        else:
+            S.check_url(target)
+        sid = self.e.db.put_schedule(p.tenant, name, kind, target, params, cron, p.label, nr)
+        self.e._audit(p, "create_schedule", {"id": sid, "name": name, "kind": kind, "target": target, "cron": cron})
+        return {"id": sid, "next_run": dt.datetime.fromtimestamp(nr).isoformat(timespec="minutes")}
+
+    def list(self, p: S.Principal) -> list[dict]:
+        out = []
+        for r in self.e.db.list_schedules(p.tenant):
+            r["params"] = {k: ("******" if isinstance(v, str) and v.startswith("secret:") else v) for k, v in r["params"].items()}
+            out.append(r)
+        return out
+
+    def delete(self, p: S.Principal, sid: str) -> dict:
+        p.require("admin")
+        ok = self.e.db.delete_schedule(p.tenant, sid)
+        self.e._audit(p, "delete_schedule", {"id": sid})
+        return {"deleted": ok}
+
+    def set_enabled(self, p: S.Principal, sid: str, enabled: bool) -> dict:
+        p.require("admin")
+        sch = next((x for x in self.e.db.list_schedules(p.tenant) if x["id"] == sid), None)
+        if not sch:
+            raise ValueError("no such schedule")
+        self.e.db.update_schedule(sid, enabled=1 if enabled else 0, next_run=next_run(sch["cron"]))
+        return {"id": sid, "enabled": enabled}
+
+    async def run_now(self, p: S.Principal, sid: str) -> dict:
+        p.require("admin")
+        sch = next((x for x in self.e.db.list_schedules(p.tenant) if x["id"] == sid), None)
+        if not sch:
+            raise ValueError("no such schedule")
+        runner = S.Principal("scheduler", f"schedule:{sch['name']}", sch["tenant"], "operator")
+        await self._fire(runner, sch)
+        self.e._audit(p, "run_schedule_now", {"id": sid})
+        return {"id": sid, "last_status": next(x for x in self.e.db.list_schedules(p.tenant) if x["id"] == sid)["last_status"]}
+
+    def start(self):
+        if self.task is None:
+            self.task = asyncio.get_running_loop().create_task(self._loop())
+
+    async def _loop(self):
+        while True:
+            try:
+                await self.tick()
+            except Exception as e:  # noqa: BLE001
+                warn(f"scheduler tick failed: {e}")
+            await asyncio.sleep(20)
+
+    async def tick(self, now: float | None = None):
+        now = now or time.time()
+        for sch in self.e.db.list_schedules():
+            if not sch["enabled"] or (sch["next_run"] or 0) > now:
+                continue
+            self.e.db.update_schedule(sch["id"], last_run=now, next_run=next_run(sch["cron"], now))
+            p = S.Principal("scheduler", f"schedule:{sch['name']}", sch["tenant"], "operator")
+            asyncio.get_running_loop().create_task(self._fire(p, sch))
+
+    async def _fire(self, p: S.Principal, sch: dict):
+        log("schedule fired", schedule=sch["id"], kind=sch["kind"], target=sch["target"])
+        try:
+            if sch["kind"] == "workflow":
+                wf = self.e.db.get_workflow(p.tenant, sch["target"])
+                if not wf or wf.get("status") != "published":
+                    raise ValueError("workflow missing or no longer published")
+                res = await self.e.run_workflow(p, sch["target"], sch["params"], _kind="schedule")
+                status = res.get("status")
+            else:
+                res = await self.e.check_page_health(p, sch["target"], (sch["params"] or {}).get("login_state"))
+                status = "changed" if res.get("missing_from_live") else "ok"
+        except Exception as e:  # noqa: BLE001
+            status = f"error: {str(e)[:200]}"
+        self.e.db.update_schedule(sch["id"], last_status=status)
+        if status not in ("succeeded", "ok", "changed"):
+            self.e.notifier.notify("schedule_failed", tenant=p.tenant, schedule=sch["name"], status=status)

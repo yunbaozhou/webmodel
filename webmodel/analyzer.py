@@ -1,0 +1,346 @@
+"""Page analysis: live extraction, element registration and UI-state exploration.
+
+KB layout (JSON):
+{
+  "page_id": "127.0.0.1_8765/shop/order.html", "url": ..., "final_url": ..., "title": ...,
+  "elements": {"e1": {...info..., "locators": [spec, ...], "frame": [...]}, ...},
+  "states": [
+     {"id": "S0", "desc": "initial page", "elements": ["e1", ...]},
+     {"id": "S1", "desc": "...", "from": "S0", "trigger": {"element": "e7", "action": "click"}, "elements": [...]},
+     {"id": "SD", "desc": "discovered at runtime (dynamic content)", "elements": [...]}
+  ],
+  "navigations": [{"from": "S0", "element": "e3", "to_url": "..."}]
+}
+"""
+from __future__ import annotations
+
+import asyncio
+import datetime as _dt
+import time as _time
+import os
+import re
+from collections import Counter
+from pathlib import Path
+from typing import Any
+
+from playwright.async_api import async_playwright, Page, Frame
+
+from . import locators as L
+
+_JS = (Path(__file__).parent / "extract.js").read_text(encoding="utf-8")
+MAX_ELEMENTS = int(os.environ.get("WM_MAX_ELEMENTS", "400"))
+
+DANGEROUS = re.compile(
+    r"(删除|刪除|delete|remove|支付|付款|\bpay\b|购买|購買|\bbuy\b|purchase|提交|submit|确认|確認|confirm|"
+    r"logout|log out|退出|登出|sign out|发送|發送|\bsend\b|下单|下單|\border\b|注销|註銷|reset|重置|退款|refund)",
+    re.I,
+)
+
+_FRAME_CSS_JS = """(el) => {
+  const p = [];
+  let c = el;
+  while (c && c.nodeType === 1 && p.length < 6) {
+    let s = c.tagName.toLowerCase();
+    if (c.id) { p.unshift('#' + CSS.escape(c.id)); break; }
+    if (c.getAttribute('name')) { p.unshift(s + '[name="' + c.getAttribute('name') + '"]'); break; }
+    const par = c.parentElement;
+    if (par) { const same = [...par.children].filter(x => x.tagName === c.tagName);
+      if (same.length > 1) s += ':nth-of-type(' + (same.indexOf(c) + 1) + ')'; }
+    p.unshift(s); c = par;
+  }
+  return p.join(' > ');
+}"""
+
+
+def chrome_path() -> str | None:
+    if os.environ.get("WM_USE_BUNDLED"):
+        return None
+    for p in (os.environ.get("WM_CHROME"), "/usr/bin/google-chrome", "/usr/bin/chromium", "/usr/bin/chromium-browser",
+              "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+              "/Applications/Chromium.app/Contents/MacOS/Chromium"):
+        if p and os.path.exists(p):
+            return p
+    return None
+
+
+async def launch(pw, headless: bool = True):
+    exe = chrome_path()
+    kw: dict[str, Any] = {"headless": headless}
+    if exe:
+        kw["executable_path"] = exe
+    return await pw.chromium.launch(**kw)
+
+
+_STABLE_JS = """([quiet, max]) => new Promise(resolve => {
+  let last = performance.now(); const start = last;
+  const obs = new MutationObserver(() => { last = performance.now(); });
+  obs.observe(document, {subtree: true, childList: true, attributes: true, characterData: true});
+  const tick = () => {
+    const now = performance.now();
+    if (now - last >= quiet || now - start >= max) { obs.disconnect(); resolve(now - start); }
+    else setTimeout(tick, 50);
+  };
+  setTimeout(tick, 50);
+})"""
+
+
+async def settle(page: Page, quiet_ms: int = 250, max_ms: int = 3000):
+    """Wait until the DOM stops changing for quiet_ms (bounded by max_ms).
+    Network-idle is not used: long-polling / websocket pages never become idle."""
+    try:
+        await page.wait_for_load_state("domcontentloaded", timeout=max_ms)
+    except Exception:
+        pass
+    try:
+        await page.evaluate(_STABLE_JS, [quiet_ms, max_ms])
+    except Exception:
+        await page.wait_for_timeout(200)  # navigation in progress
+
+
+def page_id_for(url: str) -> str:
+    """Stable key for 'the same page': host + path, numeric/uuid segments generalised, SPA hash routes kept."""
+    m = re.match(r"^\w+://([^/?#]+)([^?#]*)(\?[^#]*)?(#.*)?$", url)
+    if not m:
+        return re.sub(r"[^\w.-]+", "_", url)[:100]
+    host, path, _q, frag = m.groups()
+    segs = [re.sub(r"^(\d+|[0-9a-f-]{16,})$", "{id}", s, flags=re.I) for s in path.split("/") if s]
+    key = host + "/" + "/".join(segs)
+    if frag and frag.startswith("#/"):
+        key += "#" + re.sub(r"/\d+", "/{id}", frag[1:].split("?")[0])
+    return key.rstrip("/") or host
+
+
+async def _frame_chain(frame: Frame) -> list[str]:
+    chain = []
+    f = frame
+    while f.parent_frame is not None:
+        h = await f.frame_element()
+        chain.insert(0, await h.evaluate(_FRAME_CSS_JS))
+        f = f.parent_frame
+    return chain
+
+
+async def extract_page(page: Page, max_elements: int = MAX_ELEMENTS) -> list[dict[str, Any]]:
+    """Extract + verify elements of every frame on the live page."""
+    result = []
+    for fi, frame in enumerate(page.frames):
+        try:
+            data = await frame.evaluate(_JS, f"f{fi}_")
+        except Exception:
+            continue
+        try:
+            chain = await _frame_chain(frame) if frame != page.main_frame else []
+        except Exception:
+            continue
+        for el in data["elements"][: max(0, max_elements - len(result))]:
+            el["frame"] = chain
+            el["locators"] = await L.verify(frame, el)
+            result.append(el)
+    return result
+
+
+def _sig(el: dict[str, Any], dup: bool) -> tuple:
+    name = el.get("name") or ""
+    weak = dup or not (name or el.get("html_id") or el.get("html_name"))
+    return (tuple(el.get("frame") or []), el["role"], name, el["tag"],
+            el.get("html_id") or "", el.get("html_name") or "",
+            (el.get("row_key") or el.get("css", "")) if weak else "")
+
+
+def signatures(els: list[dict[str, Any]]) -> list[tuple]:
+    """Signatures; elements sharing role+name (e.g. many '查看' links) are told apart by CSS path."""
+    cnt = Counter((tuple(e.get("frame") or []), e["role"], e.get("name") or "") for e in els)
+    return [_sig(e, cnt[(tuple(e.get("frame") or []), e["role"], e.get("name") or "")] > 1) for e in els]
+
+
+def _strip(el: dict[str, Any]) -> dict[str, Any]:
+    out = {k: v for k, v in el.items() if k not in ("wm_id", "in_shadow") and v not in (None, False, "", [])}
+    out["locators"] = el.get("locators", [])
+    return out
+
+
+def new_kb(url: str, final_url: str, title: str) -> dict[str, Any]:
+    return {"page_id": page_id_for(final_url), "url": url, "final_url": final_url, "title": title,
+            "analyzed_at": _dt.datetime.now().isoformat(timespec="seconds"),
+            "elements": {}, "states": [{"id": "S0", "desc": "initial page", "url": final_url, "elements": []}],
+            "navigations": [], "_sigs": {}}
+
+
+def register(kb: dict[str, Any], live: list[dict[str, Any]], state_id: str = "S0", desc: str | None = None,
+             refresh: bool = True) -> tuple[list[str], list[str]]:
+    """Map live elements to KB ids (adding unknown ones to state_id).
+    Returns (ids of all live elements in order, ids newly added)."""
+    sigs = kb.setdefault("_sigs", {})
+    st = next((s for s in kb["states"] if s["id"] == state_id), None)
+    if st is None:
+        st = {"id": state_id, "desc": desc or state_id, "elements": []}
+        kb["states"].append(st)
+    ids, added = [], []
+    for el, sig in zip(live, signatures(live)):
+        key = repr(sig)
+        eid = sigs.get(key)
+        if eid is None:
+            eid = f"e{len(kb['elements']) + 1}"
+            while eid in kb["elements"]:
+                eid = f"e{int(eid[1:]) + 1}"
+            sigs[key] = eid
+            kb["elements"][eid] = _strip(el)
+            if state_id == "SD":
+                kb["elements"][eid]["last_seen"] = int(_time.time())
+            st["elements"].append(eid)
+            added.append(eid)
+        elif refresh:
+            old = kb["elements"][eid]
+            if state_id == "SD":
+                old["last_seen"] = int(_time.time())
+            # refresh volatile fields, keep healed/promoted locator order if still valid
+            for k in ("value", "checked", "text", "options", "disabled", "expanded", "box", "context"):
+                if k in el:
+                    old[k] = el[k]
+                else:
+                    old.pop(k, None)
+            if el.get("locators") and not old.get("healed"):
+                known = [s for s in old.get("locators", []) if s in el["locators"]]
+                old["locators"] = known + [s for s in el["locators"] if s not in known]
+        ids.append(eid)
+    return ids, added
+
+
+def prune_dynamic(kb: dict[str, Any], keep: int = 300, protect: set[str] | None = None) -> int:
+    """Runtime-discovered (dynamic) elements are bounded: keep the most recently seen ones."""
+    sd = next((s for s in kb["states"] if s["id"] == "SD"), None)
+    if not sd or len(sd["elements"]) <= keep:
+        return 0
+    protect = protect or set()
+    order = sorted(sd["elements"], key=lambda e: kb["elements"].get(e, {}).get("last_seen", 0), reverse=True)
+    drop = [e for e in order[keep:] if e not in protect]
+    sigs = kb.get("_sigs", {})
+    dropset = set(drop)
+    for k in [k for k, v in sigs.items() if v in dropset]:
+        del sigs[k]
+    for e in drop:
+        kb["elements"].pop(e, None)
+    sd["elements"] = [e for e in sd["elements"] if e not in dropset]
+    return len(drop)
+
+
+def is_trigger(el: dict[str, Any]) -> bool:
+    if el.get("disabled"):
+        return False
+    label = " ".join(filter(None, [el.get("name"), el.get("text")]))
+    opener = el.get("expanded") == "false" or bool(el.get("haspopup"))
+    if DANGEROUS.search(label or "") and not opener:  # "申请退款" that only opens a dialog is fine
+        return False
+    if el["role"] == "link":
+        href = (el.get("href") or "").strip()
+        return href.startswith("#") or href.startswith("javascript") or href == ""
+    if el.get("expanded") == "false" or el.get("haspopup"):
+        return True
+    if el["role"] in ("tab", "generic-clickable", "menuitem"):
+        return True
+    if el["role"] == "combobox" and el["tag"] not in ("select", "input"):
+        return True
+    if el["role"] == "button":
+        if el.get("type") in ("submit", "reset", "file"):
+            return False
+        if el["tag"] == "button" and el.get("in_form") and el.get("type") in (None, "", "submit"):
+            return False
+        return True
+    return False
+
+
+async def explore(context, url: str, kb: dict[str, Any], max_triggers: int = 20, log=print):
+    """Click safe triggers of S0 (each on a fresh load) and record the UI states they reveal."""
+    base = kb["final_url"]
+    triggers = [eid for eid in kb["states"][0]["elements"]
+                if is_trigger(kb["elements"][eid]) and kb["elements"][eid].get("locators")][:max_triggers]
+    log(f"exploring {len(triggers)} candidate triggers ...")
+    page = await context.new_page()
+    page.on("dialog", lambda d: asyncio.ensure_future(d.dismiss()))
+
+    async def no_writes(route, request):
+        # exploring must never change server data: abort every non-GET document/xhr/fetch request
+        if request.method not in ("GET", "HEAD", "OPTIONS") and request.resource_type in ("document", "xhr", "fetch", "other"):
+            blocked.append(f"{request.method} {request.url[:120]}")
+            return await route.abort("blockedbyclient")
+        return await route.fallback()
+
+    blocked: list[str] = []
+    await page.route("**/*", no_writes)
+    try:
+        for eid in triggers:
+            el = kb["elements"][eid]
+            try:
+                await page.goto(url, wait_until="domcontentloaded")
+                await settle(page, 200)
+                await L.build(L.frame_root(page, el.get("frame")), el["locators"][0]).click(timeout=3000)
+                await settle(page)
+            except Exception as e:  # noqa: BLE001
+                log(f"  - {eid} click failed: {str(e).splitlines()[0][:80]}")
+                continue
+            if page.url.split("#")[0] != base.split("#")[0]:
+                kb["navigations"].append({"from": "S0", "element": eid, "to_url": page.url})
+                log(f"  - {eid} navigates to {page.url}")
+                continue
+            live = await extract_page(page)
+            sid = f"S{len(kb['states'])}"
+            _, added = register(kb, live, sid, refresh=False)
+            st = kb["states"][-1]
+            if not added:
+                kb["states"].pop()
+                continue
+            st.update({"from": "S0", "trigger": {"element": eid, "action": "click"},
+                       "desc": f'after click {eid} {el["role"]} "{el.get("name", "")}"'})
+            log(f"  + {sid}: click {eid} \"{el.get('name', '')}\" reveals {len(added)} new elements")
+    finally:
+        if blocked:
+            kb.setdefault("explore_blocked_writes", []).extend(blocked[:20])
+            log(f"  (blocked {len(blocked)} write requests while exploring)")
+        await page.close()
+
+
+async def analyze_in_context(ctx, url: str, *, explore_states: bool = True, max_triggers: int = 20,
+                             existing: dict | None = None, log=print) -> dict[str, Any]:
+    """Analyse url inside an existing (guarded, possibly logged-in) browser context."""
+    page = await ctx.new_page()
+    page.on("dialog", lambda d: asyncio.ensure_future(d.dismiss()))
+    try:
+        await page.goto(url, wait_until="domcontentloaded")
+        await settle(page)
+        live = await extract_page(page)
+        kb = existing or new_kb(url, page.url, await page.title())
+        kb["url"], kb["final_url"], kb["title"] = url, page.url, await page.title()
+        kb["analyzed_at"] = _dt.datetime.now().isoformat(timespec="seconds")
+        register(kb, live, "S0")
+        log(f"[S0] {len(live)} interactive elements on {page.url}")
+    finally:
+        await page.close()
+    if explore_states:
+        await explore(ctx, url, kb, max_triggers, log)
+    return kb
+
+
+async def analyze_in_browser(browser, url: str, *, explore_states: bool = True, max_triggers: int = 20,
+                             storage_state: str | None = None, existing: dict | None = None, log=print,
+                             guard: bool = False) -> dict[str, Any]:
+    ctx = await browser.new_context(storage_state=storage_state, viewport={"width": 1366, "height": 900})
+    try:
+        if guard:
+            from .security import install_guard
+            await install_guard(ctx)
+        return await analyze_in_context(ctx, url, explore_states=explore_states, max_triggers=max_triggers,
+                                        existing=existing, log=log)
+    finally:
+        await ctx.close()
+
+
+async def analyze(url: str, *, explore: bool = True, max_triggers: int = 20, headless: bool = True,
+                  storage_state: str | None = None, log=print) -> dict[str, Any]:
+    """Standalone: launch a browser, analyse one URL, close."""
+    async with async_playwright() as pw:
+        browser = await launch(pw, headless)
+        try:
+            return await analyze_in_browser(browser, url, explore_states=explore, max_triggers=max_triggers,
+                                            storage_state=storage_state, log=log)
+        finally:
+            await browser.close()

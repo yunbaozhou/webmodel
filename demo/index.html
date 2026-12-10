@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>演示：订单查询系统</title>
+<style>
+  body { font-family: sans-serif; max-width: 760px; margin: 24px auto; }
+  .row { margin: 10px 0; }
+  .tabs span { display: inline-block; padding: 6px 12px; border: 1px solid #ccc; cursor: pointer; }
+  .panel { display: none; border: 1px solid #ddd; padding: 12px; margin-top: 8px; }
+  .panel.active { display: block; }
+  .dd { position: relative; display: inline-block; }
+  .dd-trigger { border: 1px solid #999; padding: 4px 10px; cursor: pointer; }
+  .dd-menu { display: none; position: absolute; background: #fff; border: 1px solid #999; }
+  .dd-menu div { padding: 4px 10px; cursor: pointer; }
+  .dd.open .dd-menu { display: block; }
+  #modal { display: none; position: fixed; inset: 20%; background: #fff; border: 2px solid #333; padding: 16px; }
+  #result { margin-top: 12px; padding: 8px; background: #eef; min-height: 20px; }
+</style>
+</head>
+<body>
+<h1>订单查询系统</h1>
+
+<form id="login" onsubmit="event.preventDefault(); login();">
+  <div class="row"><label for="u">用户名</label> <input id="u" name="username" required></div>
+  <div class="row"><label for="p">密码</label> <input id="p" name="password" type="password" required></div>
+  <div class="row"><label><input type="checkbox" name="remember"> 记住我</label></div>
+  <button type="submit">登录</button>
+</form>
+
+<div class="row">
+  <label for="city">城市</label>
+  <select id="city">
+    <option value="">请选择</option>
+    <option value="bj">北京</option>
+    <option value="sh">上海</option>
+    <option value="gz">广州</option>
+  </select>
+</div>
+
+<div class="row">
+  <input placeholder="输入订单号搜索" data-testid="order-search">
+  <button type="button" onclick="search()">搜索</button>
+</div>
+
+<div class="row">
+  状态：
+  <div class="dd" id="statusDD">
+    <div class="dd-trigger" tabindex="0" onclick="toggleDD()">全部状态 ▾</div>
+    <div class="dd-menu">
+      <div onclick="pick('待发货')">待发货</div>
+      <div onclick="pick('已发货')">已发货</div>
+      <div onclick="pick('已完成')">已完成</div>
+    </div>
+  </div>
+</div>
+
+<div class="tabs row" role="tablist">
+  <span role="tab" onclick="tab(0)">基本信息</span>
+  <span role="tab" onclick="tab(1)">高级筛选</span>
+</div>
+<div class="panel active" id="panel0">请先登录后查询订单。</div>
+<div class="panel" id="panel1">
+  <label>起始日期 <input type="date" name="from"></label>
+  <label>结束日期 <input type="date" name="to"></label>
+  <label><input type="radio" name="sort" value="asc"> 升序</label>
+  <label><input type="radio" name="sort" value="desc"> 降序</label>
+</div>
+
+<div class="row">
+  <button type="button" aria-haspopup="dialog" onclick="document.getElementById('modal').style.display='block'">联系客服</button>
+  <a href="#help">帮助文档</a>
+</div>
+
+<div id="modal" role="dialog" aria-label="联系客服">
+  <h3>联系客服</h3>
+  <label>问题描述 <textarea name="question"></textarea></label>
+  <button type="button" onclick="document.getElementById('result').textContent='已提交问题：'+document.querySelector('[name=question]').value; document.getElementById('modal').style.display='none'">发送</button>
+  <button type="button" onclick="document.getElementById('modal').style.display='none'">关闭</button>
+</div>
+
+<div id="result" aria-live="polite"></div>
+
+<script>
+  function login() {
+    const u = document.getElementById('u').value;
+    document.getElementById('result').textContent = '欢迎，' + u + '（城市：' + (document.getElementById('city').selectedOptions[0].text) + '）';
+  }
+  function search() {
+    const q = document.querySelector('[data-testid=order-search]').value;
+    document.getElementById('result').textContent = '查询订单：' + q + '，状态：' + document.querySelector('.dd-trigger').textContent.replace(' ▾','');
+  }
+  function toggleDD() { document.getElementById('statusDD').classList.toggle('open'); }
+  function pick(v) { document.querySelector('.dd-trigger').textContent = v + ' ▾'; toggleDD(); }
+  function tab(i) { document.querySelectorAll('.panel').forEach((p, j) => p.classList.toggle('active', i === j)); }
+</script>
+</body>
+</html>
