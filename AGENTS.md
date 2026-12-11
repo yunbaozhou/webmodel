@@ -1,6 +1,6 @@
 # AGENTS.md：在這個倉庫裡工作之前先讀
 
-給接手這個項目的 AI 助手（和人）。最後更新：2026-12-11，版本 4.0.0。回答項目負責人時用繁體中文。
+給接手這個項目的 AI 助手（和人）。最後更新：2026-12-11，版本 4.1.0。回答項目負責人時用繁體中文。
 
 webmodel 是給 AI agent 用的網頁自動化服務：把頁面變成結構化「頁面模型」，agent 讀模型、批量下步驟，系統用 Playwright
 確定性執行；做成的流程存成工作流，經人審批發布後可以定時無人值守運行。功能介紹見 README.md，怎麼開發見 CONTRIBUTING.md。
@@ -81,6 +81,9 @@ webmodel 是給 AI agent 用的網頁自動化服務：把頁面變成結構化�
 8. **後端擴展（有實際需要再做）**：PostgreSQL + 獨立執行節點。單節點 SQLite 在 8 個並發會話的量級夠用。
 
 ## 已知限制
+
+- 元素有沒有綁點擊事件，靠 `analyzer.CLICK_HOOK_JS` 在頁面腳本運行前記錄。**新建瀏覽器 context 的地方都要調 `analyzer.prepare_context(ctx)`**，
+  否則 uni-app、Taro 這類頁面的按鈕進不了模型。在頁面裡等條件不要用 `page.wait_for_function`（嚴格 CSP 的網站會拒絕），用 `page.evaluate` 輪詢。
 
 - 風險分級是基於文字的啟發式；沒有文字的圖標按鈕識別不出來（對這類系統用 `WM_APPROVAL_MODE=writes`）。
 - 會話在內存裡，重啟即丟；單節點。

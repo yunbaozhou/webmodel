@@ -611,6 +611,49 @@ async def test_mcp():
 
 
 # ------------------------------------------------------------------ H. history of ad-hoc sessions
+# ------------------------------------------------------------------ U. mobile web apps (uni-app / Taro / Vue H5)
+def test_mobile_web_app():
+    s = op.open_session(url=DEMO + "/lab/uniapp.html")
+    sid = s["session_id"]
+    m = s["model"]
+    check("U1 a page that renders after its API call is modelled on the first call, not empty", '"请输入手机号"' in m and "登录" in m, m[-600:])
+    check("U2 elements that only have a click listener are listed (tabs, text links, framework button)",
+          all(f'"{t}"' in m for t in ("手机号登录", "邮箱登录", "获取验证码", "忘记密码", "新企业注册", "《用户协议》")) and 'button "登录"' in m, m[-900:])
+    check("U3 fields of the slide that is cut off by its container are not listed as visible",
+          '"请输入密码"' not in m and '"请输入邮箱"' not in m, m[-900:])
+    check("U4 a wrapper is not listed when its text is only the labels of the controls inside it",
+          "手机号登录 邮箱登录" not in m and "忘记密码 新企业注册" not in m, m[-900:])
+    r = op.act(session_id=sid, steps=[{"action": "click", "target": "7天内自动登录", "expect": {"text": "keep true"}}])
+    check("U9 an icon-only control (hand-drawn radio circle) is named by the words beside it and can be clicked",
+          'generic-clickable "7天内自动登录"' in m and r["ok"], (r["steps"], m[-500:]))
+    r = op.act(session_id=sid, steps=[{"action": "fill", "target": "请输入手机号", "value": "13800000000"}])
+    m3 = r["now"]["model"]
+    r2 = op.act(session_id=sid, steps=[{"action": "click", "target": "clear (请输入手机号)", "expect": {"text": "cleared"}}])
+    check("U10 an icon that appears inside a field's row is named after what it is and the field it belongs to",
+          'generic-clickable "clear (请输入手机号)"' in m3 and r2["ok"], (m3[-500:], r2["steps"]))
+    r = op.act(session_id=sid, steps=[{"action": "click", "target": "邮箱登录", "expect": {"text": "tab email"}}])
+    time.sleep(0.4)  # the slide animation
+    m2 = op.observe(session_id=sid)["model"]
+    check("U5 clicking a listener-only tab works and the other slide's fields take over",
+          r["ok"] and '"请输入密码"' in m2 and '"请输入邮箱"' in m2 and '"请输入验证码"' not in m2, (r["steps"], m2[-700:]))
+    r = op.act(session_id=sid, steps=[{"action": "fill", "target": "请输入邮箱", "value": "lab@example.com"},
+                                      {"action": "click", "target": "忘记密码", "expect": {"text": "forgot password"}},
+                                      {"action": "click", "target": "我已阅读并同意"}])
+    last = r["steps"][-1]
+    check("U6 accepting an agreement is still held for approval when the control is a listener-only row",
+          not r["ok"] and len(r["steps"]) == 3 and last["status"] == "needs_approval" and r["steps"][1]["status"] == "ok", r["steps"])
+    admin.admin("decide_approval", approval_id=last["approval_id"], approve=True, note="lab")
+    r = op.act(session_id=sid, steps=[{"action": "click", "target": "我已阅读并同意", "expect": {"text": "agreed true"}}],
+               approval_id=last["approval_id"])
+    check("U7 the click on such a row lands on the row itself, not on the link inside it", r["ok"], r["steps"])
+    op.close_session(session_id=sid)
+    # the hook must not change how ordinary pages are modelled
+    s = op.open_session(url=DEMO + "/lab/forms.html")
+    check("U8 ordinary pages are modelled as before (no wrappers listed for delegated handlers)",
+          'textbox "City"' in s["model"] and s["model"].count("generic-clickable") <= 6, s["model"][-900:])
+    op.close_session(session_id=s["session_id"])
+
+
 def test_session_history():
     """What an agent did in a session it opened itself stays visible to that user after the session is gone."""
     def hist(c, **kw):
@@ -748,7 +791,7 @@ if __name__ == "__main__":
                test_captcha_and_takeover, test_injection, test_heal_and_relogin, test_schedules_and_admin,
                test_approval_hardening, test_guard_redirects, test_network_policy_runtime, test_session_history,
                test_workflow_versions_and_runs, test_data_extraction,
-               test_real_world_patterns):
+               test_real_world_patterns, test_mobile_web_app):
         print(f"--- {fn.__name__}")
         try:
             fn()

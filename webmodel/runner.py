@@ -20,7 +20,7 @@ from playwright.async_api import async_playwright
 from . import kb as K
 from . import llm
 from . import locators as L
-from .analyzer import extract_page, launch, settle
+from .analyzer import extract_page, launch, prepare_context, settle
 
 
 class StepError(RuntimeError):
@@ -115,6 +115,7 @@ async def run_plan(kb: dict[str, Any], plan: dict[str, Any], *, headless: bool =
     async with async_playwright() as pw:
         browser = await launch(pw, headless)
         ctx = await browser.new_context(storage_state=storage_state, viewport={"width": 1366, "height": 900})
+        await prepare_context(ctx)
         page = await ctx.new_page()
         page.on("dialog", lambda d: asyncio.ensure_future(d.accept()))
         await page.goto(kb.get("final_url") or kb["url"], wait_until="domcontentloaded")

@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>Mobile web app (lab)</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- no 'unsafe-eval', as on production sites: code injected as text and evaluated inside the page is refused -->
+<meta http-equiv="Content-Security-Policy" content="script-src 'self' 'unsafe-inline'">
+<!--
+  Reproduces three things mobile web frameworks (uni-app, Taro, Vue H5 builds) do:
+  1. the page is an empty shell with a loading indicator until an API call returns;
+  2. everything is a custom element (uni-view, uni-text, uni-button) whose click handler is attached with
+     addEventListener: no onclick attribute, no role, no pointer cursor;
+  3. the two login forms are slides of a pager: the inactive slide is laid out next to the active one and cut off
+     by overflow:hidden, not hidden with display:none.
+-->
+<style>
+  body { margin: 0; font: 15px/1.5 system-ui, sans-serif; background: #f5f6f8; color: #1d2330; }
+  uni-view, uni-swiper, uni-swiper-item, uni-button, uni-input { display: block; }
+  uni-text { display: inline; }
+  .page { max-width: 420px; margin: 0 auto; padding: 32px 20px; }
+  .loading { text-align: center; padding: 120px 0; color: #8a93a3; }
+  .tabs { display: flex; gap: 24px; margin: 24px 0 12px; }
+  .tabs .on { font-weight: 600; border-bottom: 2px solid #2b5cff; }
+  uni-swiper { position: relative; height: 150px; }
+  .wrapper { overflow: hidden; height: 100%; }
+  .track { display: flex; width: 200%; height: 100%; transition: transform .15s; }
+  uni-swiper-item { width: 50%; flex: none; }
+  .row { display: flex; align-items: center; gap: 8px; background: #fff; border-radius: 8px; padding: 8px 12px; margin-bottom: 10px; }
+  .row uni-input { flex: 1; }
+  input { border: 0; outline: 0; font: inherit; width: 100%; background: transparent; position: relative; }
+  .box-in { position: relative; }
+  .uni-input-placeholder { position: absolute; left: 0; top: 0; color: #9aa3b2; pointer-events: none; }
+  .code { color: #2b5cff; white-space: nowrap; }
+  .x { width: 18px; height: 18px; border-radius: 50%; background: #c3c9d4; flex: none; }
+  .agree { display: flex; gap: 8px; align-items: center; font-size: 13px; color: #5b6475; margin: 6px 0 16px; }
+  .box { width: 16px; height: 16px; border: 1px solid #9aa3b2; border-radius: 50%; }
+  .box.on { background: #2b5cff; border-color: #2b5cff; }
+  uni-button { background: #2b5cff; color: #fff; text-align: center; border-radius: 8px; padding: 10px; }
+  .links { display: flex; justify-content: space-between; margin-top: 14px; font-size: 13px; color: #5b6475; }
+  #out { margin-top: 18px; font-size: 13px; color: #0a7a43; min-height: 20px; }
+</style>
+</head>
+<body>
+<div id="app" class="page"><uni-view class="loading">加载中…</uni-view></div>
+<script>
+  const h = (tag, cls, txt) => { const e = document.createElement(tag); if (cls) e.className = cls; if (txt) e.textContent = txt; return e; };
+  const on = (el, fn) => { el.addEventListener('click', fn); return el; };
+  const say = (t) => { document.getElementById('out').textContent = t; };
+
+  function render(info) {
+    const app = document.getElementById('app');
+    app.textContent = '';
+    app.append(h('uni-view', 'title', info.title));
+
+    const track = h('uni-view', 'track');
+    const tabs = h('uni-view', 'tabs');
+    const show = (i) => { track.style.transform = `translateX(${-50 * i}%)`; [...tabs.children].forEach((t, k) => t.classList.toggle('on', k === i)); say('tab ' + (i ? 'email' : 'phone')); };
+    tabs.append(on(h('uni-view', 'on', '手机号登录'), () => show(0)), on(h('uni-view', '', '邮箱登录'), () => show(1)));
+
+    // like uni-app: the placeholder is an element of its own in front of the <input>, hidden once there is a value
+    const field = (ph, type) => {
+      const w = h('uni-input'), box = h('div', 'box-in'), p = h('div', 'uni-input-placeholder', ph), i = h('input');
+      i.type = type;
+      i.addEventListener('input', () => { p.style.display = i.value ? 'none' : ''; });
+      box.append(p, i); w.append(box); return w;
+    };
+    const row = (...kids) => { const r = h('uni-view', 'row'); r.append(...kids); return r; };
+    const s1 = h('uni-swiper-item'), s2 = h('uni-swiper-item');
+    // a clear icon that shows up once something is typed: an empty element with a class and a handler
+    const phone = field('请输入手机号', 'number');
+    const phoneIn = phone.querySelector('input');
+    const clear = on(h('uni-view', 'x uni-icon-clear'), () => { phoneIn.value = ''; phoneIn.dispatchEvent(new Event('input')); clear.style.display = 'none'; say('cleared'); });
+    clear.style.display = 'none';
+    phoneIn.addEventListener('input', () => { if (phoneIn.value) clear.style.display = 'block'; });
+    s1.append(row(phone, clear), row(field('请输入验证码', 'number'), on(h('uni-text', 'code', '获取验证码'), () => say('code requested'))));
+    s2.append(row(field('请输入邮箱', 'text')), row(field('请输入密码', 'password')));
+    track.append(s1, s2);
+    const wrap = h('uni-view', 'wrapper'); wrap.append(track);
+    const swiper = h('uni-swiper'); swiper.append(wrap);
+
+    // the whole row toggles; the two agreement names inside it open their own pages
+    const box = h('uni-view', 'box');
+    const agree = on(h('uni-view', 'agree'), () => { box.classList.toggle('on'); say('agreed ' + box.classList.contains('on')); });
+    const words = h('uni-view');
+    words.append(h('uni-text', '', '我已阅读并同意'),
+      on(h('uni-text', '', '《用户协议》'), (e) => { e.stopPropagation(); say('opened terms'); }),
+      on(h('uni-text', '', '《隐私政策》'), (e) => { e.stopPropagation(); say('opened privacy'); }));
+    agree.append(box, words);
+
+    // a hand-drawn radio circle with its own handler and no text; the words next to it are plain text
+    const keepBox = on(h('uni-view', 'box'), () => { keepBox.classList.toggle('on'); say('keep ' + keepBox.classList.contains('on')); });
+    const keep = h('uni-view', 'agree');
+    keep.append(keepBox, h('uni-text', '', '7天内自动登录'));
+
+    const login = on(h('uni-button', '', '登录'), () => say(box.classList.contains('on') ? 'login pressed' : 'please agree first'));
+    const links = h('uni-view', 'links');
+    links.append(on(h('uni-text', '', '忘记密码'), () => say('forgot password')), on(h('uni-text', '', '新企业注册'), () => say('register')));
+    app.append(tabs, swiper, agree, keep, login, links, h('uni-view', '', ''));
+    app.lastChild.id = 'out';
+  }
+
+  // the shell asks the API who it is serving, then draws the page
+  fetch('flights.json?slow=' + Date.now()).then(r => r.json()).catch(() => ({}))
+    .then(() => new Promise(ok => setTimeout(ok, 1800)))
+    .then(() => render({title: '欢迎登录'}));
+</script>
+</body>
+</html>
