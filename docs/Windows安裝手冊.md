@@ -50,14 +50,11 @@ key 和數據都會保留。腳本前半段的提示是英文的（批處理文�
 
 ## 4. 配置
 
-用記事本編輯項目文件夾裡的 `config.env`，保存後重新雙擊 `windows\install-and-start.bat` 生效。最常改的是允許 agent
-打開哪些網站：
+**允許 agent 打開哪些網站在管理台裡設置**（管理台 → 系統 → 允許訪問的網站），保存後立即生效，不用重啟。默認不限制公網網站；
+公司內網的系統要加到列表裡才能訪問。詳見 [管理台使用手冊](管理台使用手冊.md)「系統」一節。
 
-```
-WM_ALLOWED_HOSTS="127.0.0.1:8765,localhost:8765,erp.mycorp.com"
-```
-
-完整的配置項見 OPERATIONS.md 第 2 節。兩個 Windows 上常用的：
+其他配置用記事本編輯項目文件夾裡的 `config.env`，保存後重新雙擊 `windows\install-and-start.bat` 生效。完整的配置項見
+OPERATIONS.md 第 2 節。兩個 Windows 上常用的：
 
 | 配置 | 用途 |
 | --- | --- |
@@ -103,6 +100,6 @@ WM_ALLOWED_HOSTS="127.0.0.1:8765,localhost:8765,erp.mycorp.com"
 | 安裝 uv 失敗 | 公司電腦可能禁止 PowerShell 下載。自己從 python.org 安裝 Python 3.12（勾選「Add python.exe to PATH」），再運行腳本 |
 | `端口 8800 被別的程序佔用` | 在 `config.env` 裡加一行 `WM_PORT=8801`，管理台地址相應變成 `:8801` |
 | `服務沒有啟動成功` | 提示下面就是 `server.log` 的最後幾行，按裡面的報錯處理；也可以把 `server.log` 發給開發者 |
-| 管理台能打開，但 agent 打不開任何頁面 | 目標網站不在 `WM_ALLOWED_HOSTS` 裡；或者安全軟件攔截了 Python 啟動瀏覽器 |
+| 管理台能打開，但 agent 打不開任何頁面 | 看報錯：提到 `WM_ALLOWED_HOSTS` 或 `private/internal` 的，到管理台「系統 → 允許訪問的網站」把目標加上；否則可能是安全軟件攔截了 Python 啟動瀏覽器 |
 | 殺毒軟件攔截或隔離了 `.venv` 裡的文件 | 把項目文件夾加入排除列表後，刪掉 `.venv` 文件夾重新運行安裝腳本 |
 | 想徹底重裝 | 先 `windows\stop.bat`，然後刪除 `.venv`。要連數據一起清掉，再刪除 `wm_data` 和 `keys.txt`（**不可恢復**） |
