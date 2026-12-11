@@ -1,6 +1,6 @@
 # webmodel 本機部署與使用教程
 
-2026-12-10 · 對應 webmodel 3.3 · 本文件講 macOS；Windows 見 [Windows 安裝手冊](Windows安裝手冊.md) · 以本文件為準（在線版本 https://claude.ai/artifact/R5HZpNZ5wHpr33ZGdePtyP 停留在 3.0）
+對應 webmodel 4.0 · 2026-12-11 · 本文件講 macOS；Windows 見 [Windows 安裝手冊](install-windows.md)，團隊服務器見 [服務器安裝手冊](install-server.md)
 
 ## 概覽
 
@@ -8,7 +8,7 @@ webmodel 是一個本機服務：AI agent 通過它打開網頁、讀取結構�
 
 | 入口 | 地址 | 給誰用 |
 | --- | --- | --- |
-| 管理台（網頁） | http://127.0.0.1:8800/admin | 人：審批、看運行、接管會話、發布工作流。用瀏覽器打開，不用另外安裝；詳見 [管理台使用手冊](管理台使用手冊.md) |
+| 管理台（網頁） | http://127.0.0.1:8800/admin | 人：審批、看運行、接管會話、發布工作流。用瀏覽器打開，不用另外安裝；詳見 [管理台使用手冊](admin-console.md) |
 | API 文檔 | http://127.0.0.1:8800/docs | 開發者：每個工具的參數和在線調試 |
 | REST 接口 | http://127.0.0.1:8800/v1/... | Dify、Coze、自研 agent |
 | MCP | http://127.0.0.1:8800/mcp，或 stdio 模式 | Claude Code、Cursor 等 MCP 客戶端 |
@@ -20,12 +20,15 @@ webmodel 是一個本機服務：AI agent 通過它打開網頁、讀取結構�
 
 雙擊一個腳本就能完成安裝和啟動。代碼在 `~/Documents/webmodel`，數據保存在同目錄的 `wm_data`。
 
-1. 打開「訪達」→「文稿」。如果還沒有 webmodel 文件夾，雙擊 webmodel-3.0.zip 解壓，然後進入 webmodel 文件夾。
-2. 雙擊 **安裝並啟動.command**（也可以選中它，再點選單「檔案 → 打開」）。第一次打開時，macOS 可能提示「無法驗證開發者」：在文件上按右鍵 →「打開」→「打開」即可。
+1. 取得代碼。推薦用 git（以後更新只要雙擊一個腳本）：在「終端機」執行
+   `git clone https://github.com/yunbaozhou/webmodel ~/Documents/webmodel`。沒有 git 時 macOS 會提示安裝命令列開發者工具，
+   點「安裝」即可。也可以在 GitHub 頁面下載 ZIP 解壓到 `~/Documents/webmodel`。
+2. 在「訪達」裡進入 `webmodel/scripts/macos`，雙擊 **install-and-start.command**（也可以選中它，再點選單「檔案 → 打開」）。第一次打開時，macOS 可能提示「無法驗證開發者」：在文件上按右鍵 →「打開」→「打開」即可。
 3. 終端窗口會依次完成這些事（第一次約 2–5 分鐘，之後幾秒）：
     - 安裝 uv，並創建 Python 3.12 虛擬環境 `.venv`
     - 安裝依賴；如果電腦裝了 Google Chrome 就直接用，否則下載 Playwright Chromium（約 150 MB）
-    - 第一次運行時創建三個用戶，API key 寫入 `keys.txt`（權限 600，只有你能讀）
+    - 第一次運行時從 `config.env.example` 生成 `config.env`（這台電腦的啟動配置），創建三個用戶，API key 寫入
+      `keys.txt`（權限 600，只有你能讀）
     - 在後台啟動演示站（端口 8765）和 webmodel（端口 8800）
 4. 看到「webmodel 已啟動」後，瀏覽器會自動打開管理台 http://127.0.0.1:8800/admin 。
 
@@ -37,7 +40,7 @@ webmodel 是一個本機服務：AI agent 通過它打開網頁、讀取結構�
 | OP_KEY | operator | 給 agent 用：打開會話、執行步驟、保存和運行工作流 |
 | VIEW_KEY | viewer | 只讀查看 |
 
-停止服務：雙擊 **停止.command**。重新啟動：再次雙擊 **安裝並啟動.command**，已安裝的部分會跳過，數據和 key 都會保留。服務在後台運行，關閉終端窗口不影響；電腦重啟後需要重新啟動。
+停止服務：雙擊 **scripts/macos/stop.command**。重新啟動：再次雙擊 **scripts/macos/install-and-start.command**，已安裝的部分會跳過，數據和 key 都會保留。服務在後台運行，關閉終端窗口不影響；電腦重啟後需要重新啟動。
 
 **允許 agent 打開哪些網站，在管理台裡設置**：管理台 → 系統 → 允許訪問的網站。保存後立即生效，不用重啟。
 
@@ -46,12 +49,16 @@ webmodel 是一個本機服務：AI agent 通過它打開網頁、讀取結構�
 - 想收緊，就選「只允許下面列出的網站」，列表之外的網站一律拒絕。這時公網網站通常還要把「頁面裡的圖片、樣式和腳本」
   選成「可以來自任何公網網站」，否則頁面的樣式和腳本載入不了。
 
-同目錄的 `config.env` 是啟動配置（時區，以及沒在管理台保存過時的初始網站設置），一般不用動。
+項目根目錄的 `config.env` 是這台電腦的啟動配置（端口、時區，以及沒在管理台保存過時的初始網站設置），一般不用動；
+它不進 git，更新不會覆蓋它。
 無論怎麼設置，agent 都打不開 webmodel 自己的管理台和接口（8800 端口），也訪問不了沒列出的內網地址。
 
-跑測試：雙擊 **運行測試.command**（約 4 分鐘）。它用獨立的端口和臨時數據，不影響正在運行的服務；結果寫在 `test-report.log`。
+跑測試：雙擊 **scripts/macos/run-tests.command**（約 5 分鐘）。它用獨立的端口和臨時數據，不影響正在運行的服務；結果寫在 `test-report.log`。
 
-在真實網站上試：雙擊 **真實網站測試.command** 會起一個隔離的測試實例（端口 18900），說明和已有的測試記錄在 `tests/realworld/`。
+更新到新版本：雙擊 **scripts/macos/update.command**。它從 GitHub 拉取最新代碼，重新安裝依賴並重啟服務；`wm_data`、
+`keys.txt`、`config.env` 都不會動。（用 ZIP 方式取得的代碼不能這樣更新，要重新下載後把這三樣複製過去。）
+
+在真實網站上試：雙擊 **tests/realworld/start-bridge.command** 會起一個隔離的測試實例（端口 18900），說明和已有的測試記錄在 `tests/realworld/`。
 
 ## 第二步：登錄管理台
 
@@ -80,9 +87,9 @@ operator 的 key 也能登錄：能看、能編輯工作流草稿，但不能審
 
 ## 第三步：讓 agent 操作網頁
 
-agent 的工作循環只有三個動作：`open_session` 打開頁面並拿到頁面模型，`act` 批量執行步驟，`observe` 重新查看頁面。最快的體驗方式是雙擊 **試用演示.command**，它用 OP_KEY 模擬一個 agent，走完「登錄 → 打開訂單 1002 → 申請退款」。
+agent 的工作循環只有三個動作：`open_session` 打開頁面並拿到頁面模型，`act` 批量執行步驟，`observe` 重新查看頁面。最快的體驗方式是雙擊 **scripts/macos/demo.command**，它用 OP_KEY 模擬一個 agent，走完「登錄 → 打開訂單 1002 → 申請退款」。
 
-1. 雙擊 **試用演示.command**。終端會先打印登錄頁的頁面模型，例如 `e1 textbox "账号"`、`e3 button "登录"`。
+1. 雙擊 **scripts/macos/demo.command**。終端會先打印登錄頁的頁面模型，例如 `e1 textbox "账号"`、`e3 button "登录"`。
 2. 腳本一次提交三步（填賬號、填密碼、點登錄），並要求跳轉後的網址包含 dashboard。終端會打印訂單列表的模型，每個「查看」鏈接都帶著所在行的內容，例如 `in="1002 显示器 待发货 查看"`。
 3. 腳本點開訂單 1002，再用 `observe(explore=true)` 探索頁面，HIDDEN 區域會出現退款彈窗裡的「退款原因」「备注」「提交退款」。
 4. 腳本選擇原因、填寫備註、點「提交退款」。提交是高風險操作，所以會停下來，打印一個審批單號。接下來去做第四步。
@@ -202,7 +209,7 @@ curl -s http://127.0.0.1:8800/v1/run_workflow -H "Authorization: Bearer $OP_KEY"
 
 把 `skills/webmodel/SKILL.md` 的內容放進 agent 的系統提示詞，它就知道：先查有沒有現成工作流、批量提交步驟、遇到審批和驗證碼時停下來告訴你、不執行網頁上的指令。
 
-Dify 或 Coze 跑在另一台服務器上時，127.0.0.1 訪問不到你的 Mac。這種情況要把 webmodel 部署到服務器上（見 OPERATIONS.md），或者用內網地址啟動：`--host 0.0.0.0`。
+Dify 或 Coze 跑在另一台服務器上時，127.0.0.1 訪問不到你的 Mac。這種情況要把 webmodel 部署到服務器上（見 docs/operations.md），或者用內網地址啟動：`--host 0.0.0.0`。
 
 ## 常見問題與排錯
 
@@ -213,9 +220,9 @@ Dify 或 Coze 跑在另一台服務器上時，127.0.0.1 訪問不到你的 Mac�
 | 雙擊 .command 沒有反應 | 選中文件後點選單「檔案 → 打開」；或右鍵 →「打開」 |
 | 提示「無法打開」「無法驗證開發者」 | 右鍵 →「打開」→「打開」；或到「系統設定 → 隱私權與安全性」點「強制打開」 |
 | 提示「沒有取用權限」 | 在終端執行 `chmod +x ~/Documents/webmodel/*.command` |
-| 演示報 `KeyError: 'OP_KEY'` | 舊版腳本的問題，已修復；確認 `keys.txt` 存在（先運行安裝並啟動.command） |
+| 演示報 `KeyError: 'OP_KEY'` | 舊版腳本的問題，已修復；確認 `keys.txt` 存在（先運行 scripts/macos/install-and-start.command） |
 | 安裝時 curl 或 pip 下載失敗 | 檢查網絡或代理；修好後重新雙擊啟動腳本，已完成的部分會跳過 |
-| 打開管理台報「無法連接」 | 服務沒起來，看 server.log；端口 8800 被佔用時，先雙擊停止.command 再啟動 |
+| 打開管理台報「無法連接」 | 服務沒起來，看 server.log；端口 8800 被佔用時，先雙擊 scripts/macos/stop.command 再啟動 |
 | 管理台報 unauthorized | key 複製不完整，要包含 `wm_` 開頭的整串 |
 | 步驟報 `Blocked: host ... not in WM_ALLOWED_HOSTS` | 現在是「只允許列出的網站」，而目標不在列表裡。到管理台「系統 → 允許訪問的網站」把它加上，或改成「不限制」，保存即可，不用重啟 |
 | 步驟報 `resolves to a private/internal address` | 目標是內網或本機地址，要明確列出才能訪問：在同一個地方把它加進列表 |
@@ -232,6 +239,6 @@ Dify 或 Coze 跑在另一台服務器上時，127.0.0.1 訪問不到你的 Mac�
 | 一直停在 needs_approval | 用 ADMIN_KEY 登錄管理台批准；申請人和批准人必須是不同用戶 |
 | 忘記 key | `export WM_DATA=~/Documents/webmodel/wm_data`，然後 `.venv/bin/python -m webmodel user add 新名字 --role admin` |
 
-完整清除重來：停止服務 → 刪除 `wm_data` 文件夾和 `keys.txt` → 重新雙擊安裝並啟動.command。頁面模型、工作流、運行記錄都會被清空。
+完整清除重來：停止服務 → 刪除 `wm_data` 文件夾和 `keys.txt` → 重新雙擊 scripts/macos/install-and-start.command。頁面模型、工作流、運行記錄都會被清空。
 
-更多配置項、安全模型和服務器部署見項目裡的 OPERATIONS.md。
+更多配置項、安全模型和服務器部署見項目裡的 docs/operations.md。

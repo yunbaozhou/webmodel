@@ -2,9 +2,9 @@
 
 ## 1. 部署
 
-支持 macOS、Linux、Windows 10 / 11。單機試用：macOS 雙擊 `安裝並啟動.command`，Windows 雙擊 `windows\install-and-start.bat`
-（見 docs/Windows安裝手冊.md），Linux 桌面執行 `python -m webmodel local start`。三者讀同一個 `config.env`。
-團隊共用的服務器建議用 Linux，按下面的步驟或 docs/服務器安裝手冊.md。
+支持 macOS、Linux、Windows 10 / 11。單機試用：macOS 雙擊 `scripts/macos/install-and-start.command`，Windows 雙擊 `scripts\windows\install-and-start.bat`
+（見 docs/install-windows.md），Linux 桌面執行 `python -m webmodel local start`。三者讀同一個 `config.env`。
+團隊共用的服務器建議用 Linux，按下面的步驟或 docs/install-server.md。
 
 ### 首次部署
 ```bash
@@ -18,7 +18,7 @@ WM_ALLOWED_HOSTS=erp.mycorp.com,oa.mycorp.com webmodel serve --host 0.0.0.0 --po
 - 沒有任何用戶時服務**拒絕啟動**（本機開發可用 `WM_DEV=1` 跳過）。
 - 對外暴露時，請在前面加 TLS 反向代理（nginx / caddy），服務本身只提供 HTTP。
 - 管理台：`http://host:8800/admin`，用 API key 登錄（admin 能審批和管理，operator 能看和編輯草稿，viewer 只讀）。
-  管理台是打包好的靜態文件，隨 Python 包一起安裝，帶嚴格的內容安全策略，不加載任何外部資源。舊版在 `/admin/classic`。
+  管理台是打包好的靜態文件，隨 Python 包一起安裝，帶嚴格的內容安全策略，不加載任何外部資源。
   實時更新走 `GET /v1/events`（server-sent events）：反向代理不要緩衝這個路徑（見 `deploy/Caddyfile`）。
 
 ### 團隊服務器部署（推薦形態）
@@ -158,10 +158,10 @@ WM_ALLOWED_HOSTS=erp.mycorp.com,oa.mycorp.com webmodel serve --host 0.0.0.0 --po
 ## 7. 測試
 
 ```bash
-python tests/run_all.py  # 單元（38 項）+ 生產集成（136 項）+ 管理台瀏覽器測試（31 項）+ 本機安裝（12 項），自動起演示站和服務
+python tests/run_all.py  # 單元（38 項）+ 生產集成（136 項）+ 管理台瀏覽器測試（31 項）+ 本機安裝（13 項），自動起演示站和服務
 ```
 改了 `console/` 下的源碼後：`cd console && npm ci && npm run build`（輸出到 `webmodel/console/`），再跑測試。
 界面文字以繁體中文為鍵：英文在 `console/src/en.json`，簡體由 `python console/scripts/i18n.py` 生成。
 測試使用獨立端口（18800 / 18765 / 18766 / 18801，可用 `PORT`、`DEMO_PORT`、`AUX_PORT`、`LOCAL_PORT` 覆蓋）和臨時數據目錄，
 不會碰正在運行的服務和它的數據。三個系統都能跑（`bash tests/run_all.sh` 是同一個入口的包裝）；macOS 上可以雙擊
-`運行測試.command`，Windows 上雙擊 `windows\run-tests.bat`。推送到 GitHub 後 CI 會在 Linux、Windows、macOS 上各跑一遍。
+`scripts/macos/run-tests.command`，Windows 上雙擊 `scripts\windows\run-tests.bat`。推送到 GitHub 後 CI 會在 Linux、Windows、macOS 上各跑一遍。

@@ -1,14 +1,14 @@
 # webmodel 服務器安裝手冊（團隊共用）
 
-對應 webmodel 3.3 · 2026-12-10
+對應 webmodel 4.0 · 2026-12-11
 
 > **先讀這一段。** 這份手冊是按項目裡的 `Dockerfile`、`docker-compose.yml` 和 `deploy/` 下的文件寫的，
 > 但**還沒有在一台真實的服務器上完整走過一遍**（開發環境沒有 Docker，也沒有可用的服務器）。
 > 第一次安裝請預留排錯時間，把遇到的問題記下來，再回頭修這份手冊。本機（macOS）的安裝是實測過的，見
-> [本機部署與使用教程](本機部署與使用教程.md)。
+> [本機部署與使用教程](install-macos.md)。
 
-裝好之後，團隊成員用瀏覽器打開 `https://你的域名/admin` 使用管理台（見 [管理台使用手冊](管理台使用手冊.md)），
-agent 通過 `https://你的域名/mcp` 或 REST 接口接入（見項目根目錄的 AGENTS.md）。
+裝好之後，團隊成員用瀏覽器打開 `https://你的域名/admin` 使用管理台（見 [管理台使用手冊](admin-console.md)），
+agent 通過 `https://你的域名/mcp` 或 REST 接口接入（見docs/agent-integration.md）。
 
 ## 1. 準備
 
@@ -20,12 +20,12 @@ agent 通過 `https://你的域名/mcp` 或 REST 接口接入（見項目根目�
 | 軟件 | 方式 A：Docker 24+ 和 docker compose。方式 B：Python 3.10+（建議 3.12） |
 | 單節點 | 同一份數據只能有一個服務進程；瀏覽器會話在內存裡，不能多實例負載均衡 |
 
-把整個項目目錄複製到服務器（不要帶 `.venv`、`wm_data`、`keys.txt`、`tests/realworld/.run`）。
+在服務器上取得代碼：`git clone https://github.com/yunbaozhou/webmodel`（以後升級用 `git pull`）。
 管理台已經構建好放在 `webmodel/console/` 裡，服務器上不需要 Node。
 
 ## 2. 決定配置
 
-無論哪種方式，都要先定下面幾項（完整列表見 OPERATIONS.md 第 2 節）：
+無論哪種方式，都要先定下面幾項（完整列表見 docs/operations.md 第 2 節）：
 
 | 變量 | 怎麼填 |
 | --- | --- |
@@ -140,7 +140,7 @@ echo '0 3 * * * webmodel /srv/webmodel/app/deploy/backup.sh /srv/backups/webmode
 
 - 加人：管理台「用戶」→ 創建並生成 key。每人、每個 agent 一個，離職或洩露時「停用」或「更換 key」。
 - 加一個要自動化的系統：管理台「系統 → 允許訪問的網站」把域名加進列表，保存即可，不用重啟。
-- 監控：`/health`（不用鑑權）給健康檢查；`/metrics`（admin key）給 Prometheus；建議的告警見 OPERATIONS.md 第 5 節。
+- 監控：`/health`（不用鑑權）給健康檢查；`/metrics`（admin key）給 Prometheus；建議的告警見 docs/operations.md 第 5 節。
 - 清理：運行記錄、截圖默認保留 14 天，審計日誌 180 天，自動清理。
 
 ## 8. 排錯
@@ -155,4 +155,4 @@ echo '0 3 * * * webmodel /srv/webmodel/app/deploy/backup.sh /srv/backups/webmode
 | 密鑰庫報解密失敗 | `WM_SECRET_KEY` 和保存密鑰時用的不是同一個 |
 | 中文頁面截圖裡是方框 | 服務器缺中文字體。systemd 方式先確認執行過 `playwright install-deps chromium`，還不行就安裝 `fonts-noto-cjk` |
 
-更多配置項、安全模型和已知限制見 OPERATIONS.md；當前還沒做的功能（單點登錄、細粒度權限等）見 PRODUCTION_CHECKLIST.md 末尾。
+更多配置項、安全模型和已知限制見 docs/operations.md；當前還沒做的功能（單點登錄、細粒度權限等）見 docs/production-checklist.md 末尾。

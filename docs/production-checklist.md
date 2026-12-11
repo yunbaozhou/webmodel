@@ -1,6 +1,7 @@
 # 生產就緒評估：問題 → 實現 → 驗證
 
-逐條對應上一輪評估指出的問題。「測試」一欄是 `tests/test_production.py` 或 `tests/unit` 裡的用例編號。
+逐條對應歷次評估指出的問題。「測試」一欄是 `tests/test_production.py` 或 `tests/unit` 裡的用例編號。
+各節按當時的版本寫成，裡面的文件名是當時的名字（4.0 之後 `engine.py`、`security.py`、`db.py`、`tools.py` 都拆成了同名的包）。
 
 ## 安全
 
@@ -43,7 +44,7 @@
 | 瀏覽器崩潰不恢復 | 每次調用前檢查連接，斷開就重啟並清理失效會話；有重啟計數指標 | unit `test_browser_crash_recovery` |
 | 出錯後難以排查 | Playwright trace（失敗時保存，可下載回放）+ 審批截圖 + JSON 結構化日誌 + Prometheus 指標 | E6, N1 |
 | 沒有數據保留策略 | 定時按保留天數清理（運行記錄、審計、截圖、trace、下載） | T1 |
-| 單進程、重啟會話丟失 | **按單節點設計**：數據持久化，會話不持久化（瀏覽器狀態無法安全序列化）；水平擴展見 OPERATIONS.md | 文檔 |
+| 單進程、重啟會話丟失 | **按單節點設計**：數據持久化，會話不持久化（瀏覽器狀態無法安全序列化）；水平擴展見 docs/operations.md | 文檔 |
 | 測試覆蓋不足 | 單元測試 15 項 + 生產集成測試 71 項（REST、MCP HTTP、MCP stdio），`tests/run_all.sh` 一鍵運行 | 全部 |
 
 ## 平台
@@ -153,21 +154,38 @@
 **要知道的**：截圖裡有頁面上的業務數據。它們和運行截圖放在同一個數據目錄，按同一個保留期清理；能看到的人是會話的主人和管理員。
 很長的會話只保留最近 1000 步。
 
+## 4.0：倉庫結構和模塊化（2026-12-11）
+
+行為不變的重構，加上倉庫佈局的整理。
+
+| 問題 | 做法 | 怎麼保證沒改壞 |
+| --- | --- | --- |
+| `engine.py` 一個類近 2000 行；`security.py`、`db.py`、`tools.py` 各自混著幾種職責 | 拆成包：`engine/`（按職責 10 個文件）、`security/`（6 個）、`db/`（按表）、`tools/`（agent / admin / registry）。方法的源碼原樣搬移 | 全部既有測試不改斷言照跑；依賴圖檢查無循環 |
+| 啟動流程在 shell、批處理、Python 裡各實現了一遍 | 三個系統的腳本都只準備 Python 環境，然後調用 `webmodel/local.py` | `tests/test_local.py`；CI 在 Windows 和 macOS 上實際執行安裝腳本 |
+| 版本號寫在三處 | 只寫在 `webmodel/version.py`，`pyproject.toml` 動態讀取 | `tests/check_wheel.py` 核對 wheel 的版本 |
+| 包配置只列了頂層包，正式安裝（Docker）會漏掉子包 | `packages.find`；CI 構建 wheel 並檢查子包和管理台都在裡面 | `tests/check_wheel.py` |
+| 倉庫根目錄堆著腳本、運維文檔；有備份、更新包和不再維護的舊管理台 | `scripts/`、`docs/`（ASCII 文件名）；刪除 `admin.html`、`requirements.txt`；`config.env` 改為示例文件 | 文檔鏈接檢查；全部測試 |
+| 模塊之間互相用對方的私有名字 | `security` 包列出公開接口，改名 `is_ip`、`host_listed`、`reset_principal`、`schedule_tz` | lint + 測試 |
+| 沒有 lint | `ruff`（E、F、W、I、B），進 CI | CI |
+
+**沒有做的重構**（如實）：`_act_locked`（近 300 行的單個函數）沒有拆；`engine/` 是 mixin 分文件，各部分仍共享 `self` 上的狀態；
+`executor.py` 裡的 JavaScript 仍以字符串內嵌；`tests/test_production.py` 仍是腳本式檢查清單。見 AGENTS.md「還沒拆乾淨的地方」。
+
 ## 已驗證的環境
 
 3.2 的 28 項單元 + 112 項集成 + 26 項管理台測試在兩個環境各通過一遍（2026-12-10）：Linux + Chrome 158 + Python 3.13（開發沙箱），
-以及這台 Mac + Google Chrome + Python 3.12（`運行測試.command`，結果在 `test-report.log`）。
+以及這台 Mac + Google Chrome + Python 3.12（`scripts/macos/run-tests.command`，結果在 `test-report.log`）。
 
 真實第三方網站（在這台 Mac 上，記錄見 `tests/realworld/REPORT.md`）：books.toscrape.com 翻頁取數、blazedemo.com 預訂流程到購買審批為止、
 the-internet.herokuapp.com 多種控件、維基百科表格、element-plus.org 下拉框，修復後全部通過。
 **攜程和 Trip.com 被對方的反爬網關拒絕（HTTP 432），查機票的測試沒有完成，也沒有嘗試繞過。**
 
-3.3 的 32 項單元 + 112 項集成 + 26 項管理台 + 12 項本機安裝測試在同樣兩個環境各通過一遍（2026-12-10）：Linux 開發沙箱（另外從乾淨的 git clone 再跑通一遍），以及這台 Mac（`運行測試.command`）。Mac 上第一遍暴露了一個只在相對路徑的解釋器下出現的測試入口問題，已修。
+3.3 的 32 項單元 + 112 項集成 + 26 項管理台 + 12 項本機安裝測試在同樣兩個環境各通過一遍（2026-12-10）：Linux 開發沙箱（另外從乾淨的 git clone 再跑通一遍），以及這台 Mac（`scripts/macos/run-tests.command`）。Mac 上第一遍暴露了一個只在相對路徑的解釋器下出現的測試入口問題，已修。
 
 ## 尚未驗證（如實說明）
 
 - **Windows：只在 GitHub Actions 的機器上驗證過**（Windows Server 2025 + Google Chrome + Python 3.12，2026-12-10，Pull Request #1）：
-  全部測試通過（32 + 112 + 26 + 12）；`windows\install-and-start.bat` 從零安裝並啟動、第二次啟動保留 key、`keys.txt` 的訪問列表只剩當前賬號、
+  全部測試通過（32 + 112 + 26 + 12）；`scripts\windows\install-and-start.bat` 從零安裝並啟動、第二次啟動保留 key、`keys.txt` 的訪問列表只剩當前賬號、
   `demo.bat` 跑到審批、`stop.bat` 停掉服務，都實際執行通過。**沒有驗證的**：個人的 Windows 10 / 11 電腦上由人雙擊安裝；
   沒有 Chrome 只有 Edge 的機器；沒有 Python、由腳本安裝 uv 的那條路徑；中文用戶名或帶空格的安裝路徑；殺毒軟件和 SmartScreen 的攔截。
 
@@ -178,7 +196,7 @@ the-internet.herokuapp.com 多種控件、維基百科表格、element-plus.org 
 - 真實大模型配合 `instruct` 和 LLM 輔助修復。
 - 長時間壓力測試（內存、會話回收）。
 
-## 還沒做的功能（見 docs/HANDOFF.md 的路線）
+## 還沒做的功能（見 AGENTS.md 的路線）
 
 - 單點登錄（OIDC：企業微信 / 飛書 / 釘釘）、細粒度權限、可配置的審批策略。管理台現在用 API key 登錄。
 - 會話實時畫面是每秒截圖，不是視頻流。
