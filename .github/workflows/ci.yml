@@ -111,11 +111,13 @@ jobs:
       - name: service answers, config.env and keys.txt exist, a second start keeps the keys
         run: |
           curl -sf http://127.0.0.1:8800/health
+          curl -sf -o /dev/null http://127.0.0.1:8765/shop/login.html
           test -f config.env && test -f keys.txt
           test "$(stat -f '%Lp' keys.txt)" = "600"
           before="$(shasum keys.txt)"
           scripts/macos/install-and-start.command
           test "$(shasum keys.txt)" = "$before"
+          curl -sf -o /dev/null http://127.0.0.1:8765/shop/login.html
       - name: demo against the running service (stops at the approval)
         run: scripts/macos/demo.command < /dev/null
       - name: stop.command stops it
@@ -125,4 +127,8 @@ jobs:
           if curl -sf -m 3 http://127.0.0.1:8800/health; then echo "still running"; exit 1; fi
       - name: logs
         if: always()
-        run: tail -60 server.log || true
+        run: |
+          tail -60 server.log || true
+          echo "--- demo.log"; tail -20 demo.log || true
+          echo "--- processes"; ps -axo pid,command | grep -E "http.server|webmodel serve" | grep -v grep || true
+          echo "--- port 8765"; lsof -nP -iTCP:8765 -sTCP:LISTEN || true
