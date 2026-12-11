@@ -603,3 +603,33 @@ def test_network_policy_is_stored_audited_and_survives_a_restart(monkeypatch):
     e2.db.put_setting("network_policy", {"restrict": True}, "x")  # a damaged row must not stop the service
     config.reset_settings()
     assert Engine().network_policy(admin)["restrict"] is True
+
+
+# ---------------------------------------------------------------- history of ad-hoc sessions
+def test_session_history_records_are_kept_apart_from_workflow_runs():
+    import time
+    from webmodel import config
+    from webmodel.db import DB
+    assert config.settings().step_shots == "all"          # sessions get a picture per step unless turned off
+    db = DB(config.settings().data / "t.db")
+    wf = db.create_run("default", "bot(u1)", "workflow", "refund@v1", {})
+    mine = db.create_run("default", "bot(u1)", "session", "https://erp.corp.com/login", {"url": "https://erp.corp.com/login",
+                                                                                         "session_id": "s_1", "steps": 4, "failed": 1})
+    theirs = db.create_run("default", "ann(u2)", "session", "https://oa.corp.com/", {"url": "https://oa.corp.com/", "session_id": "s_2"})
+    other_tenant = db.create_run("acme", "bot(u1)", "session", "https://x.example/", {})
+    for rid in (mine, theirs, other_tenant):
+        db.update_run(rid, status="running", started=time.time())
+
+    assert [r["id"] for r in db.list_runs("default")] == [wf]                     # the agent tool
+    assert [r["id"] for r in db.search_runs("default")["items"]] == [wf]          # the console's Runs page
+    assert len(db.run_stats("default", 0)) == 1                                   # charts and success rate
+    got = db.search_session_runs("default", "bot(u1)", None)
+    assert got["total"] == 1 and got["items"][0]["id"] == mine
+    assert (got["items"][0]["steps"], got["items"][0]["failed"], got["items"][0]["url"]) == (4, 1, "https://erp.corp.com/login")
+    assert {r["id"] for r in db.search_session_runs("default", None, None)["items"]} == {mine, theirs}   # admin
+    assert [r["id"] for r in db.search_session_runs("default", None, "oa.corp")["items"]] == [theirs]
+
+    db.update_run(wf, status="running")
+    db.reconcile_interrupted()                # service restarted: sessions are gone, workflow runs were interrupted
+    assert db.get_run("default", mine)["status"] == "closed" and "restarted" in db.get_run("default", mine)["error"]
+    assert db.get_run("default", wf)["status"] == "failed"

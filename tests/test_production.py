@@ -610,6 +610,83 @@ async def test_mcp():
             check("P3 MCP without key rejected", True)
 
 
+# ------------------------------------------------------------------ H. history of ad-hoc sessions
+def test_session_history():
+    """What an agent did in a session it opened itself stays visible to that user after the session is gone."""
+    def hist(c, **kw):
+        return c.admin("search_sessions", **kw)["items"]
+
+    def shot(c, rid, i):
+        return c._http.get(f"/v1/runs/{rid}/steps/{i}/shot.jpg")
+
+    u = admin.admin("create_user", name="hist-agent", role="operator")
+    me, other = WebModel(SRV, u["api_key"]), op
+    s = me.open_session(url=DEMO + "/shop/login.html")
+    sid = s["session_id"]
+    rows = hist(me)
+    check("H1 an open session is listed for its owner at once", len(rows) == 1 and rows[0]["open"] is True
+          and rows[0]["steps"] == 0 and "/shop/login.html" in rows[0]["url"], rows)
+    rid = rows[0]["id"]
+    me.act(session_id=sid, steps=[{"action": "fill", "target": "账号", "value": "alice"},
+                                  {"action": "fill", "target": "密码", "value": PASSWORD},
+                                  {"action": "click", "target": "登录", "expect": {"url_contains": "dashboard"}}])
+    r = me.act(session_id=sid, steps=[{"action": "click", "target": "没有这个按钮"}])
+    check("H2 (setup) the failing step failed", r["status"] == "failed", r["status"])
+    me.extract_data(session_id=sid, kind="table")
+    live = me.get_run(run_id=rid)
+    check("H3 while the session is open the history fills step by step and links to the live view",
+          live["kind"] == "session" and live["status"] == "running" and live.get("session_id") == sid
+          and [x["action"] for x in live["result"]["steps"]] == ["fill", "fill", "click", "click", "extract_table"]
+          and "rows" in str(live["result"]["steps"][4].get("output")), live["result"]["steps"][3:])
+    sx, sy = 5, 5
+    admin.admin("remote_control", session_id=sid, op="click", x=sx, y=sy)       # a person steps in
+    me.close_session(session_id=sid)
+
+    rows = hist(me)
+    run = me.get_run(run_id=rid)
+    steps = run["result"]["steps"]
+    check("H4 after the session is closed it stays in the owner's history: ended, step count, failures",
+          len(rows) == 1 and rows[0]["open"] is False and rows[0]["status"] == "closed" and rows[0]["steps"] == 6
+          and rows[0]["failed"] == 1 and rows[0]["finished"], rows)
+    acts = [x["action"] for x in steps]
+    check("H5 the timeline has every step in order, with status, time, how the element was found and what was typed",
+          acts == ["fill", "fill", "click", "click", "extract_table", "takeover"]
+          and [x["i"] for x in steps] == [1, 2, 3, 4, 5, 6] and steps[0].get("value") == "alice"
+          and steps[2]["status"] == "ok" and steps[3]["status"] == "error" and "没有这个按钮" in steps[3].get("error", "")
+          and all(x.get("ts") for x in steps) and steps[2].get("via"), steps)
+    check("H6 a password typed by the agent is not in the history", PASSWORD not in json.dumps(run, ensure_ascii=False)
+          and "value" not in steps[1], steps[1])
+    check("H7 a person taking over is recorded with their name", steps[5].get("by") == "boss" and "click" in steps[5].get("name", ""), steps[5])
+    pics = [shot(me, rid, x["i"]) for x in steps]
+    check("H8 every step has a screenshot the owner can open", all(x.get("shot") for x in steps)
+          and all(p.status_code == 200 and p.headers["content-type"] == "image/jpeg" and len(p.content) > 2000 for p in pics),
+          [(p.status_code, len(p.content)) for p in pics])
+
+    ok1, m1 = raises(lambda: other.get_run(run_id=rid))
+    ok2, m2 = raises(lambda: viewer.get_run(run_id=rid))
+    check("H9 another user sees neither the entry, nor its steps, nor its screenshots",
+          all(x["id"] != rid for x in hist(other)) and all(x["id"] != rid for x in hist(viewer))
+          and ok1 and "no such run" in m1 and ok2 and shot(other, rid, 1).status_code != 200
+          and shot(viewer, rid, 1).status_code != 200, m1 + " | " + m2)
+    arows = [x for x in hist(admin) if x["id"] == rid]
+    check("H10 an admin sees everyone's sessions, with the user's name, and can open them",
+          len(arows) == 1 and "hist-agent" in arows[0]["user"] and admin.get_run(run_id=rid)["kind"] == "session"
+          and len(hist(admin, q="hist-agent")) == 1 and shot(admin, rid, 1).status_code == 200, arows)
+    runs = admin.admin("search_runs", limit=200)["items"]
+    stats = admin.admin("overview")
+    check("H11 session history does not show up as workflow runs (lists, agent tool)",
+          all(x["kind"] != "session" for x in runs) and all(x["id"] != rid for x in me.list_runs())
+          and all(x["id"] != rid for x in admin.list_runs()), [x["kind"] for x in runs][:5] + [str(stats)[:0]])
+    ok1, m1 = raises(lambda: me.cancel_run(run_id=rid))
+    ok2, m2 = raises(lambda: me.resume_run(run_id=rid))
+    check("H12 a history entry cannot be resumed or cancelled like a workflow run",
+          ok1 and "history of a session" in m1 and ok2 and "history of a session" in m2, m1 + " | " + m2)
+    ok, msg = raises(lambda: me.open_session(url=f"http://127.0.0.1:{int(os.environ.get('AUX_PORT', '18766')) + 7}/nothing"))
+    failed = [x for x in hist(me) if x["status"] == "failed"]
+    check("H13 a session that could not be opened is recorded as failed, with the reason",
+          ok and (not failed or "could not open" in (failed[0].get("error") or "")), {"msg": msg[:120], "failed": failed})
+
+
 # ------------------------------------------------------------------ P. network policy changed from the console
 def test_network_policy_runtime():
     """The test server starts restricted to the demo site and the aux port. hidden = aux + 1 is a local address
@@ -669,7 +746,7 @@ if __name__ == "__main__":
     t0 = time.time()
     for fn in (test_auth, test_guard, test_shop_flow, test_runs, test_components, test_explore_safety,
                test_captcha_and_takeover, test_injection, test_heal_and_relogin, test_schedules_and_admin,
-               test_approval_hardening, test_guard_redirects, test_network_policy_runtime,
+               test_approval_hardening, test_guard_redirects, test_network_policy_runtime, test_session_history,
                test_workflow_versions_and_runs, test_data_extraction,
                test_real_world_patterns):
         print(f"--- {fn.__name__}")

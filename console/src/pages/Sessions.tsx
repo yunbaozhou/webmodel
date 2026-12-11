@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from "react";
-import { ArrowDown, ArrowLeft, ArrowUp, RefreshCw } from "lucide-react";
+import { ArrowDown, ArrowLeft, ArrowUp, RefreshCw, Search } from "lucide-react";
 import { admin, blobUrl, call } from "../api";
 import { t, useLang } from "../i18n";
-import { Badge, Btn, Empty, Loading, Panel, toast, useAsync, useLive, confirmDo, fail } from "../ui";
+import { Badge, Btn, Empty, fmtDur, Loading, Pager, Panel, Tabs, Time, toast, useAsync, useLive, confirmDo, fail } from "../ui";
 import type { Me } from "../App";
+import { RunDetail } from "./Runs";
 
 function Live({ id, me }: { id: string; me: Me }) {
   const [url, setUrl] = useState("");
@@ -114,20 +115,72 @@ function Live({ id, me }: { id: string; me: Me }) {
   );
 }
 
-export function Sessions({ me, sessionId }: { me: Me; sessionId?: string }) {
+const tabs = (): ["open" | "history", string][] => [["open", t("進行中")], ["history", t("歷史")]];
+const go = (v: string) => (location.hash = v === "history" ? "#/sessions/history" : "#/sessions");
+
+// What agents did in ad-hoc sessions, kept after the session is gone. Everyone sees their own; admins see all.
+function History({ me }: { me: Me }) {
   useLang();
+  const [q, setQ] = useState("");
+  const [query, setQuery] = useState("");
+  const [offset, setOffset] = useState(0);
+  const limit = 25;
+  const { data, error, reload } = useAsync<any>(() => admin("search_sessions", { q: query || null, limit, offset }), [query, offset]);
+  useLive(["session", "run"], () => reload(true));
+  return (
+    <div className="page">
+      <div className="row">
+        <Tabs value="history" onChange={go} items={tabs()} />
+        <span className="grow" />
+        <form className="row nowrap" style={{ position: "relative" }} onSubmit={(e) => { e.preventDefault(); setOffset(0); setQuery(q.trim()); }}>
+          <Search size={14} style={{ position: "absolute", left: 10, color: "var(--ink-3)" }} />
+          <input value={q} onChange={(e) => setQ(e.target.value)} placeholder={me.role === "admin" ? t("搜索網址或用戶") : t("搜索網址")} style={{ paddingLeft: 30, width: 260 }} aria-label={t("搜索")} />
+        </form>
+      </div>
+      <Panel flush>
+        {!data ? <Loading error={error} /> : data.items.length === 0 ? (
+          <Empty title={query ? t("沒有符合條件的會話") : t("還沒有會話記錄")}
+            hint={query ? t("換一個關鍵詞試試。") : me.role === "admin" ? t("agent 每次用 open_session 打開的會話都會記在這裡，包括每一步的動作、結果和截圖。") : t("你的 agent 每次用 open_session 打開的會話都會記在這裡，包括每一步的動作、結果和截圖。只有你和管理員能看到。")} />
+        ) : (
+          <>
+            <div className="table-wrap"><table data-session-history>
+              <thead><tr><th>{t("頁面")}</th><th>{t("狀態")}</th>{me.role === "admin" && <th>{t("發起人")}</th>}<th>{t("步驟")}</th><th>{t("開始")}</th><th>{t("時長")}</th></tr></thead>
+              <tbody>{data.items.map((r: any) => (
+                <tr key={r.id} className="click" onClick={() => (location.hash = "#/sessions/history/" + r.id)}>
+                  <td><div className="truncate" style={{ maxWidth: 520 }}>{r.url}</div>{r.error && <div className="muted truncate" style={{ maxWidth: 520 }}>{r.error}</div>}</td>
+                  <td><Badge status={r.open ? "active" : r.status === "running" ? "closed" : r.status} /></td>
+                  {me.role === "admin" && <td className="muted">{r.user}</td>}
+                  <td className="num">{r.steps}{r.failed > 0 && <span style={{ color: "var(--critical-ink)" }}> · {r.failed} {t("步出錯")}</span>}</td>
+                  <td><Time ts={r.created} /></td>
+                  <td className="num muted">{r.finished ? fmtDur(r.finished - r.created) : "—"}</td>
+                </tr>
+              ))}</tbody>
+            </table></div>
+            <Pager total={data.total} limit={limit} offset={offset} onChange={setOffset} />
+          </>
+        )}
+      </Panel>
+    </div>
+  );
+}
+
+export function Sessions({ me, sessionId, historyId }: { me: Me; sessionId?: string; historyId?: string }) {
+  useLang();
+  const isHistory = sessionId === "history";
   const { data, error, reload } = useAsync<any[]>(() => call("list_sessions"), []);
   useLive(["session", "needs_human"], () => reload(true));
   useEffect(() => {
     const h = setInterval(() => !sessionId && reload(true), 5000);
     return () => clearInterval(h);
   }, [sessionId, reload]);
+  if (isHistory) return historyId ? <RunDetail id={historyId} me={me} /> : <History me={me} />;
   if (sessionId) return <Live id={sessionId} me={me} />;
   return (
     <div className="page">
+      <div className="row"><Tabs value="open" onChange={go} items={tabs()} /></div>
       <Panel flush>
         {!data ? <Loading error={error} /> : data.length === 0 ? (
-          <Empty title={t("沒有打開的瀏覽器會話")} hint={t("agent 調用 open_session 或運行工作流時，會話會出現在這裡，可以實時查看和接管。")} />
+          <Empty title={t("沒有打開的瀏覽器會話")} hint={t("agent 調用 open_session 或運行工作流時，會話會出現在這裡，可以實時查看和接管。已經結束的會話在「歷史」裡。")} />
         ) : (
           <div className="table-wrap"><table>
             <thead><tr><th>{t("頁面")}</th><th>{t("狀態")}</th><th>{t("發起人")}</th><th>{t("運行")}</th><th>{t("空閒")}</th></tr></thead>

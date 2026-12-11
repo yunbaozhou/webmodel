@@ -70,7 +70,8 @@ class Settings:
     retention_days: int = field(default_factory=lambda: _i("WM_RETENTION_DAYS", 14))
     audit_retention_days: int = field(default_factory=lambda: _i("WM_AUDIT_RETENTION_DAYS", 180))
     misfire_grace_s: int = field(default_factory=lambda: _i("WM_MISFIRE_GRACE", 300))
-    step_shots: str = field(default_factory=lambda: os.environ.get("WM_STEP_SHOTS", "runs").lower())  # off|runs|all
+    # a picture of the page after each step: off | runs (workflow runs only) | all (also ad-hoc sessions: session history)
+    step_shots: str = field(default_factory=lambda: os.environ.get("WM_STEP_SHOTS", "all").lower())
     net_capture: bool = field(default_factory=lambda: _b("WM_NET_CAPTURE", True))     # keep recent JSON API responses per session
     net_capture_kb: int = field(default_factory=lambda: _i("WM_NET_CAPTURE_KB", 512))  # max size of one captured body
     webhook_url: str | None = field(default_factory=lambda: os.environ.get("WM_WEBHOOK_URL"))

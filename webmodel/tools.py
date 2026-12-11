@@ -448,6 +448,12 @@ async def search_runs(status: Optional[str] = None, q: Optional[str] = None, lim
     return engine().db.search_runs(me().tenant, status, q, max(1, min(limit, 200)), max(0, offset))
 
 
+async def search_sessions(q: Optional[str] = None, limit: int = 50, offset: int = 0) -> dict:
+    """History of ad-hoc sessions (open and finished) with steps and screenshots per session: {total, items}.
+    You see your own sessions; an admin sees everyone's. Open one with get_run(id)."""
+    return engine().session_history(me(), q, limit, offset)
+
+
 async def search_approvals(status: Optional[str] = None, limit: int = 50, offset: int = 0) -> dict:
     """Approvals with paging; status: pending | approved | rejected | used | expired | decided (= not pending)."""
     return engine().db.search_approvals(me().tenant, status, max(1, min(limit, 200)), max(0, offset))
@@ -491,7 +497,7 @@ ADMIN_TOOLS = [decide_approval, publish_workflow, workflow_versions, delete_work
                run_schedule_now, delete_schedule, list_audit, list_changes, page_versions, rollback_page, remote_control, check_page,
                list_users, create_user, disable_user, rotate_user_key, purge_old_data,
                overview, system_info, search_runs, search_approvals, search_audit, get_page, update_workflow,
-               get_network_policy, set_network_policy, reset_network_policy]
+               get_network_policy, set_network_policy, reset_network_policy, search_sessions]
 TOOLS = AGENT_TOOLS
 BY_NAME = {f.__name__: f for f in AGENT_TOOLS}
 ADMIN_BY_NAME = {f.__name__: f for f in ADMIN_TOOLS}
@@ -499,7 +505,7 @@ ADMIN_BY_NAME = {f.__name__: f for f in ADMIN_TOOLS}
 VIEWER_OK = {"list_sessions", "list_login_states", "list_pages", "get_page_model", "find_elements", "get_element",
              "list_workflows", "get_workflow", "get_run", "list_runs", "list_approvals", "list_files",
              "get_workflow_script", "list_changes", "page_versions", "workflow_versions", "list_schedules",
-             "overview", "search_runs", "search_approvals", "get_page"}
+             "overview", "search_runs", "search_approvals", "get_page", "search_sessions"}
 # console tools that operators may use too (everything else under /v1/admin needs the admin role)
 OPERATOR_OK = {"update_workflow"}
 

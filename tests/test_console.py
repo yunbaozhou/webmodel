@@ -154,6 +154,24 @@ def main():
         shot(page, "05-session-live")
         op.close_session(session_id=sid)
 
+        # ---- session history: what agents did in sessions that are gone
+        go(page, "sessions", ".tabs")
+        page.locator(".tabs button").nth(1).click()
+        page.wait_for_selector("[data-session-history] tbody tr", timeout=10000)
+        rows = page.locator("[data-session-history] tbody tr")
+        head = page.locator("[data-session-history] thead").inner_text()
+        check("C29 the Sessions page has a History tab listing finished sessions with their step counts",
+              "#/sessions/history" in page.url and rows.count() >= 5 and "發起人" in head
+              and "agent1" in page.locator("[data-session-history] tbody").inner_text(), rows.count())
+        shot(page, "18-session-history")
+        hid = next(x["id"] for x in admin.admin("search_sessions", limit=100)["items"] if x["steps"] >= 3 and not x["open"])
+        go(page, f"sessions/history/{hid}", ".rail .step")
+        page.locator(".viewer .shot-frame img").wait_for(timeout=10000)
+        check("C30 a finished session opens as a timeline with a screenshot per step",
+              page.locator(".rail .step").count() >= 3 and "會話歷史" in page.locator(".page").inner_text()
+              and page.locator("a[href='#/sessions/history']").count() == 1, page.locator(".rail").inner_text()[:160])
+        shot(page, "19-session-timeline")
+
         # ---- workflows: list, editor saves a draft without touching the published version, version compare
         go(page, "workflows", "tbody tr")
         shot(page, "06-workflows")
@@ -283,6 +301,11 @@ def main():
         # ---- roles
         p2 = ctx.new_page()
         sign_in(p2, os.environ["VIEW_KEY"])
+        go(p2, "sessions/history", ".panel")
+        p2.wait_for_timeout(600)
+        check("C31 another user's session history is not shown to someone who is not an admin",
+              p2.locator("[data-session-history] tbody tr").count() == 0 and "還沒有會話記錄" in p2.locator(".panel").inner_text(),
+              p2.locator(".panel").inner_text()[:160])
         nav = p2.locator(".nav").inner_text()
         go(p2, "approvals", ".panel")
         p2.wait_for_timeout(500)

@@ -170,7 +170,7 @@ export function App() {
       case "": return <Overview me={who} />;
       case "approvals": return <Approvals me={who} />;
       case "runs": return <Runs me={who} runId={route[1]} />;
-      case "sessions": return <Sessions me={who} sessionId={route[1]} />;
+      case "sessions": return <Sessions me={who} sessionId={route[1]} historyId={route[2]} />;
       case "workflows": return <Workflows me={who} name={route[1]} />;
       case "pages": return <PagesView me={who} pageId={route[1]} />;
       case "data": return <DataView me={who} />;

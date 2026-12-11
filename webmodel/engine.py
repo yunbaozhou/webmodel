@@ -40,7 +40,7 @@ from .db import DB
 from .egress import EgressProxy
 from .obs import Metrics, Notifier, log, warn
 
-VERSION = "3.4.0"
+VERSION = "3.5.0"
 
 
 class NeedsAction(Exception):
@@ -72,6 +72,11 @@ class Session:
     nav_status: int | None = None                     # HTTP status of the last top-level navigation
     writes: list[str] = field(default_factory=list)   # non-GET requests the current step sent (audit)
     net: list[dict] = field(default_factory=list)     # recent JSON API responses (network_data)
+    # history of an ad-hoc session (one opened by an agent, not by a workflow run): kept as a run record of kind
+    # "session" so its owner can look at it after the session is gone
+    hist_id: str | None = None
+    hist_n: int = 0                                   # last step number handed out
+    log: list[dict] = field(default_factory=list)
     net_bytes: int = 0
 
 
@@ -329,6 +334,9 @@ class Engine:
         page = await ctx.new_page()
         sid = "s_" + secrets.token_urlsafe(16)
         s = Session(sid, p, ctx, page, start_url=url)
+        if not _internal:
+            s.hist_id = self.db.create_run(p.tenant, p.label, "session", url[:300], self._hist_summary(s))
+            self.db.update_run(s.hist_id, status="running", started=time.time())
         holder["s"] = s
         self._wire_page(s, page)
         ctx.on("page", lambda pg: self._wire_page(s, pg))
@@ -346,6 +354,8 @@ class Engine:
                 await page.goto(url, wait_until="domcontentloaded", timeout=45000)
             except Exception as e:
                 await self._close(sid)
+                if s.hist_id:
+                    self.db.update_run(s.hist_id, status="failed", error=f"could not open the page: {str(e).splitlines()[0][:300]}")
                 raise RuntimeError(f"could not open {url}: {str(e).splitlines()[0]}") from None
             kb = await self._sync(s, force=True)
             view = self._view(s, kb)
@@ -392,7 +402,47 @@ class Engine:
                 await s.context.close()
             except Exception:
                 pass
+            self._hist_save(s, final=True)
         return s
+
+    # ----------------------------------------------------------------- history of ad-hoc sessions
+    def _hist_summary(self, s: Session) -> dict:
+        return {"url": s.start_url, "session_id": s.id, "steps": len(s.log),
+                "failed": sum(1 for r in s.log if r.get("status") == "error")}
+
+    def _hist_save(self, s: Session, final: bool = False) -> None:
+        """Write the session's step log to its history record (after every call, and when the session ends)."""
+        if not s.hist_id:
+            return
+        if len(s.log) > 1000:                 # a very long session keeps its most recent steps
+            del s.log[:len(s.log) - 1000]
+        kw: dict[str, Any] = {"result": {"steps": s.log}, "params": json.dumps(self._hist_summary(s), ensure_ascii=False)}
+        if final:
+            kw.update(status="closed", finished=time.time())
+        try:
+            self.db.update_run(s.hist_id, **kw)
+            self.notifier.emit("run", s.owner.tenant, run_id=s.hist_id, status="closed" if final else "running")
+        except Exception as e:  # noqa: BLE001 - history must never break the session itself
+            warn(f"session history not saved: {e}")
+
+    async def _hist_event(self, s: Session, action: str, **info) -> None:
+        """One history entry for something that is not an act() step: data extraction, a person taking over."""
+        if not s.hist_id:
+            return
+        s.hist_n += 1
+        rec: dict[str, Any] = {"i": s.hist_n, "action": action, "status": "ok", "ts": time.time(), **info}
+        if self.s.step_shots == "all" and await self._step_shot(s, s.hist_n, s.hist_id):
+            rec["shot"] = True
+        s.log.append(s.redactor.obj(rec))
+        self._hist_save(s)
+
+    def session_history(self, p: S.Principal, q: str | None = None, limit: int = 50, offset: int = 0) -> dict:
+        """Ad-hoc sessions, open and finished: your own; admins see everyone's in the tenant."""
+        res = self.db.search_session_runs(p.tenant, None if p.role == "admin" else p.label, q,
+                                          max(1, min(limit, 200)), max(0, offset))
+        for it in res["items"]:
+            it["open"] = it.pop("session_id", None) in self.sessions
+        return res
 
     async def close_session(self, p: S.Principal, sid: str) -> dict:
         self._owned(p, sid)
@@ -543,10 +593,10 @@ class Engine:
     def step_shot_path(self, tenant: str, run_id: str, i: int) -> Path:
         return self.s.data / "shots" / tenant / "runs" / run_id / f"{int(i)}.jpg"
 
-    async def _step_shot(self, s: Session, i: int) -> bool:
-        """What the page looked like after step i of a run (JPEG; shown on the run timeline in the console)."""
+    async def _step_shot(self, s: Session, i: int, run_id: str | None = None) -> bool:
+        """What the page looked like after step i of a run or session (JPEG; shown on the timeline in the console)."""
         try:
-            path = self.step_shot_path(s.owner.tenant, s.run_id, i)
+            path = self.step_shot_path(s.owner.tenant, run_id or s.run_id, i)
             path.parent.mkdir(parents=True, exist_ok=True)
             await s.page.screenshot(path=str(path), type="jpeg", quality=55, timeout=4000)
             return True
@@ -617,6 +667,20 @@ class Engine:
             except Exception:
                 chunk = False
         await self._sync(s)
+        hist_base, hist_vals = s.hist_n, {}
+        s.hist_n += len(steps)      # reserve the step numbers of this call (a take-over may add entries meanwhile)
+
+        async def snap(rec: dict, i: int) -> None:
+            """Picture of the page after a step, for the timeline of a workflow run or of an ad-hoc session."""
+            if s.run_id and self.s.step_shots in ("runs", "all"):
+                ok = await self._step_shot(s, i)
+            elif s.hist_id and self.s.step_shots == "all":
+                ok = await self._step_shot(s, hist_base + i - start_index, s.hist_id)
+            else:
+                return
+            if ok:
+                rec["shot"] = True
+
         start_pid = s.page_id
         approval = self.db.get_approval(p.tenant, approval_id) if approval_id else None
         if approval_id and not approval:
@@ -648,6 +712,7 @@ class Engine:
                     kb = await self._sync(s, force=True)
                 if want != s.page_id:
                     rec.update(status="error", error=f"expected page {want}, browser is on {s.page_id} ({s.page.url})")
+                    await snap(rec, i)
                     results.append(rec)
                     status = "failed"
                     break
@@ -660,6 +725,7 @@ class Engine:
                     eid = X.find_by_text(kb, str(step["target"]), prefer=s.view, action=step["action"])
                 if not eid:
                     rec.update(status="error", error=f"no element matches target {step['target']!r}")
+                    await snap(rec, i)       # what the page looked like when the target could not be found
                     results.append(rec)
                     status = "failed"
                     if stop_on_error:
@@ -672,6 +738,7 @@ class Engine:
                 el = step["el"]
             if eid and el is None:
                 rec.update(element=eid, status="error", error=f"element {eid} does not exist on page {s.page_id}")
+                await snap(rec, i)
                 results.append(rec)
                 status = "failed"
                 break
@@ -713,6 +780,7 @@ class Engine:
                     pending = await self._request_approval(s, step, el, i, f"{risk} action: {step['action']} "
                                                                            f"\"{(el or {}).get('name', '')}\"" + changed)
                     rec.update(status="needs_approval", approval_id=pending["approval_id"])
+                    await snap(rec, i)       # the page as it was when the step stopped to wait for approval
                     results.append(rec)
                     status = "needs_approval"
                     break
@@ -777,9 +845,7 @@ class Engine:
             rec["ms"] = int((time.monotonic() - t_step) * 1000)
             if s.writes:
                 rec["requests"] = list(dict.fromkeys(s.writes))[:8]  # what this step sent to servers (audit trail)
-            if s.run_id and self.s.step_shots in ("runs", "all"):
-                if await self._step_shot(s, i):
-                    rec["shot"] = True
+            await snap(rec, i)
             if err is not None:
                 if err.kind == "needs_approval":  # heal needs confirmation
                     pending = await self._request_approval(s, {**step, "heal_candidate": rec.get("heal_candidate")}, el, i,
@@ -837,6 +903,8 @@ class Engine:
             self._audit(p, "step", self._clean(s, {**rec, "page": s.page_id,
                                                     "value": None if secret_field else s.redactor.obj(step.get("value"))}),
                         s.id, s.run_id)
+            if not secret_field and step.get("value") is not None:
+                hist_vals[i] = s.redactor.obj(step.get("value"))
         # ---- wrap up ----
         kb = await self._sync(s, force=True)
         view = self._view(s, kb)
@@ -855,6 +923,14 @@ class Engine:
                     await s.context.tracing.stop_chunk()
             except Exception:
                 trace = None
+        if s.hist_id and not s.run_id:
+            now = time.time()
+            for r in results:
+                entry = {**r, "i": hist_base + r["i"] - start_index, "ts": now}
+                if r["i"] in hist_vals:
+                    entry["value"] = hist_vals[r["i"]]
+                s.log.append(entry)
+            self._hist_save(s)
         dt = time.monotonic() - t0
         self.metrics.observe("act", dt, status=status)
         res = {"ok": status == "ok", "status": status, "seconds": round(dt, 2), "outputs": outputs,
@@ -1185,6 +1261,7 @@ class Engine:
                 res["shape"] = self._shape(data)
                 res["truncated"] = f"{len(txt)} characters; narrow with path (see shape), raise max_chars or use save_as"
         self._audit(p, "network_data", {"url": e["url"][:200], "path": path, "save_as": save_as}, sid, s.run_id)
+        await self._hist_event(s, "network_data", name=e["url"][:160] + (f" -> {save_as}" if save_as else ""))
         return res
 
     async def screenshot(self, p: S.Principal, sid: str, full_page: bool = False) -> bytes:
@@ -1215,6 +1292,8 @@ class Engine:
             raise ValueError("op: click|type|key|scroll|goto|done")
         await A.settle(pg, 200, 2000)
         self._audit(p, "remote_control", {"op": op, "x": x, "y": y, "text": "***" if op == "type" else text}, sid, s.run_id)
+        # a person acted in the agent's session: the session's owner sees that in the history too
+        await self._hist_event(s, "takeover", name=op + (f" {text[:120]}" if op in ("key", "goto") and text else ""), by=p.name)
         return {"ok": True, "url": pg.url, "status": s.status}
 
     async def save_login_state(self, p: S.Principal, sid: str, name: str) -> dict:
@@ -1545,6 +1624,8 @@ class Engine:
     async def resume_run(self, p: S.Principal, rid: str, approval_id: str | None = None) -> dict:
         p.require("operator")
         run = self._run_owned(p, rid)
+        if run.get("kind") == "session":
+            raise ValueError("this is the history of a session, not a workflow run; continue in the session itself")
         st = self.run_states.get(rid)
         if not st:
             raise ValueError(f"run {rid} is not paused (status {run['status']})")
@@ -1572,6 +1653,8 @@ class Engine:
     async def cancel_run(self, p: S.Principal, rid: str) -> dict:
         p.require("operator")
         run = self._run_owned(p, rid)
+        if run.get("kind") == "session":
+            raise ValueError("this is the history of a session, not a workflow run; use close_session to end the session")
         if run["status"] in ("succeeded", "failed", "cancelled"):
             return {"run_id": rid, "status": run["status"], "note": "run had already finished"}
         st = self.run_states.pop(rid, None)
@@ -1596,6 +1679,13 @@ class Engine:
         r = self.db.get_run(p.tenant, rid)
         if not r:
             raise ValueError("no such run")
+        if r.get("kind") == "session":
+            # the history of an ad-hoc session belongs to whoever opened it; admins see all of the tenant
+            if p.role != "admin" and r.get("user") != p.label:
+                raise ValueError("no such run")
+            sid = (r.get("params") or {}).get("session_id")
+            if sid in self.sessions:
+                r["session_id"] = sid
         if rid in self.run_states:
             r["session_id"] = self.run_states[rid]["session_id"]
         return r
