@@ -1,6 +1,6 @@
 """The local install helper (`python -m webmodel local start|stop|status`) in a scratch project folder.
-This is what windows\\install-and-start.bat runs, so it is the part of a Windows installation that can be tested
-automatically on every system:  LOCAL_PORT=18801 python tests/test_local.py
+This is what the start scripts in scripts/macos and scripts/windows run, so it is the part of an installation that
+can be tested automatically on every system:  LOCAL_PORT=18801 python tests/test_local.py
 """
 import json
 import os
@@ -103,7 +103,16 @@ def main():
         check("L10 a stale pid file that now points at another program: that program is left alone",
               sleeper.poll() is None and not (root / ".server.pid").exists(), r.stdout + r.stderr)
 
-        from webmodel.local import build_env, read_env_file
+        from webmodel.local import build_env, ensure_config, read_env_file
+        fresh = root / "fresh"
+        fresh.mkdir()
+        (fresh / "config.env.example").write_text("WM_PORT=8801\n", encoding="utf-8")
+        ensure_config(fresh)
+        made = (fresh / "config.env").read_text(encoding="utf-8")
+        (fresh / "config.env").write_text("WM_PORT=9000\n", encoding="utf-8")
+        ensure_config(fresh)
+        check("L13 the first start makes config.env from config.env.example and never overwrites an existing one",
+              made == "WM_PORT=8801\n" and (fresh / "config.env").read_text(encoding="utf-8") == "WM_PORT=9000\n", made)
         f = root / "x.env"
         f.write_text("export A=1\nB = two words \nC=\"quoted # not a comment\"\n# D=4\nbad line\n1X=no\n", encoding="utf-8")
         check("L11 env file syntax", read_env_file(f) == {"A": "1", "B": "two words", "C": "quoted # not a comment"},

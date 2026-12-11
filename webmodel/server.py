@@ -24,7 +24,8 @@ try:
     from mcp.server.mcpserver import Context, Image, MCPServer  # mcp >= 2
     from mcp.server.mcpserver.exceptions import ToolError
 except ImportError:  # pragma: no cover
-    from mcp.server.fastmcp import Context, FastMCP as MCPServer, Image  # mcp 1.x
+    from mcp.server.fastmcp import Context, Image  # mcp 1.x
+    from mcp.server.fastmcp import FastMCP as MCPServer
     from mcp.server.fastmcp.exceptions import ToolError
 
 INSTRUCTIONS = """webmodel turns web pages into a structured model so you can operate them without screenshots.
@@ -80,7 +81,7 @@ def build_mcp(stdio: bool = False) -> MCPServer:
                 # give the agent the reason (MCP would otherwise only say "error executing tool")
                 raise ToolError(f"{type(e).__name__}: {e}") from None
             finally:
-                S._current.reset(tok)
+                S.reset_principal(tok)
 
         sig = inspect.signature(fn)
         ann = {k: (eval(v, fn.__globals__) if isinstance(v, str) else v) for k, v in fn.__annotations__.items()}  # noqa: S307
@@ -106,11 +107,9 @@ def build_app(host: str = "127.0.0.1"):
     import json as _json
 
     from fastapi import FastAPI, HTTPException, Request
-    from fastapi.responses import (FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, Response,
-                                   StreamingResponse)
+    from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, Response, StreamingResponse
     from fastapi.staticfiles import StaticFiles
 
-    s = settings()
     mcp = build_mcp()
     mcp_app = mcp.streamable_http_app(streamable_http_path="/mcp", host=host)
     eng = T.engine()
@@ -141,7 +140,7 @@ def build_app(host: str = "127.0.0.1"):
             try:
                 return await call_next(request)
             finally:
-                S._current.reset(tok)
+                S.reset_principal(tok)
         return await call_next(request)
 
     def _err(status):
@@ -183,11 +182,9 @@ def build_app(host: str = "127.0.0.1"):
         index = console / "index.html"
         if index.exists():
             return HTMLResponse(index.read_text(encoding="utf-8"), headers=sec_headers)
-        return HTMLResponse((Path(__file__).parent / "admin.html").read_text(encoding="utf-8"))
-
-    @app.get("/admin/classic", include_in_schema=False)
-    async def admin_classic():
-        return HTMLResponse((Path(__file__).parent / "admin.html").read_text(encoding="utf-8"))
+        return HTMLResponse("<p>The admin console has not been built: run <code>npm ci &amp;&amp; npm run build</code> "
+                            "in <code>console/</code> (the build is committed to the repository, so this only happens "
+                            "in a source tree where it was removed).</p>", status_code=503)
 
     if (console / "assets").exists():
         app.mount("/admin/assets", StaticFiles(directory=str(console / "assets")), name="console-assets")

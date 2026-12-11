@@ -6,6 +6,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from webmodel.client import WebModel  # noqa: E402
 
+
 def _key(name):
     if os.environ.get(name):
         return os.environ[name]
@@ -14,7 +15,7 @@ def _key(name):
         k, _, v = line.strip().partition("=")
         if k == name:
             return v
-    raise SystemExit(f"{name} not found; run 安裝並啟動.command first")
+    raise SystemExit(f"{name} not found; start webmodel first (scripts/macos/install-and-start.command or scripts\\windows\\install-and-start.bat)")
 
 
 wm = WebModel("http://127.0.0.1:8800", _key("OP_KEY"))
@@ -51,7 +52,7 @@ if r.get("approval"):
         input()
     except EOFError:      # no keyboard (run by a script or CI): the demo ends at the approval
         print("（沒有可輸入的窗口：演示停在審批這一步。到管理台批准後，重新運行本演示即可看到後半段。）")
-        raise SystemExit(0)
+        raise SystemExit(0) from None
     r = wm.act(session_id=sid, steps=[{"action": "click", "target": "提交退款", "expect": {"text": "退款已提交"}},
                                       {"action": "extract_text", "target": "msg", "as": "msg"}],
                approval_id=r["approval"]["approval_id"])

@@ -7,6 +7,7 @@ Run:  python out/search_task.py            (headless)
 """
 import os
 import time
+
 from playwright.sync_api import sync_playwright
 
 URL = "http://127.0.0.1:8765/index.html"

@@ -25,9 +25,9 @@ import json
 import os
 import sys
 
+from . import codegen as C
 from . import kb as K
 from . import planner as P
-from . import codegen as C
 
 
 def _cli_admin(tenant: str):

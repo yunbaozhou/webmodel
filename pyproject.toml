@@ -4,23 +4,58 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "webmodel"
-version = "3.5.0"
+dynamic = ["version"]          # written once, in webmodel/version.py
 description = "Page knowledge base + deterministic browser automation for any AI agent (MCP, REST/OpenAPI, function calling)"
 readme = "README.md"
 requires-python = ">=3.10"
-# upper bounds: a new major version of a dependency is adopted deliberately (run tests/run_all.sh), not by accident
-dependencies = ["playwright>=1.45,<2", "httpx>=0.27,<1", "mcp>=1.10,<3", "fastapi>=0.110,<1", "uvicorn>=0.29,<1",
-                "pydantic>=2.6,<3", "cryptography>=41",
-                "tzdata; sys_platform == 'win32'"]   # Windows has no system time zone database (WM_TZ, schedules)
+# upper bounds: a new major version of a dependency is adopted deliberately (run the tests), not by accident
+dependencies = [
+    "playwright>=1.45,<2",
+    "httpx>=0.27,<1",
+    "mcp>=1.10,<3",
+    "fastapi>=0.110,<1",
+    "uvicorn>=0.29,<1",
+    "pydantic>=2.6,<3",
+    "cryptography>=41",
+    "tzdata; sys_platform == 'win32'",   # Windows has no system time zone database (WM_TZ, schedules)
+]
+
+[project.optional-dependencies]
+test = ["pytest>=8"]
+dev = ["pytest>=8", "ruff>=0.6"]
 
 [project.scripts]
 webmodel = "webmodel.cli:main"
 
-[tool.setuptools]
-packages = ["webmodel"]
+[project.urls]
+Repository = "https://github.com/yunbaozhou/webmodel"
+Changelog = "https://github.com/yunbaozhou/webmodel/blob/main/CHANGELOG.md"
+
+[tool.setuptools.dynamic]
+version = { attr = "webmodel.version.VERSION" }
+
+[tool.setuptools.packages.find]
+include = ["webmodel*"]        # the package and its sub-packages (engine, db, security, tools)
 
 [tool.setuptools.package-data]
-webmodel = ["extract.js", "admin.html", "console/*", "console/assets/*"]
+webmodel = ["extract.js", "console/*", "console/assets/*"]
 
-[project.optional-dependencies]
-test = ["pytest>=8"]
+[tool.pytest.ini_options]
+testpaths = ["tests/unit"]
+
+[tool.ruff]
+line-length = 150
+target-version = "py310"
+extend-exclude = ["console", "webmodel/console", "build"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B"]
+ignore = [
+    "E741",   # short names such as `l` are used for loop variables in a few dense helpers
+    "B905",   # zip() over sequences built to the same length a line earlier
+]
+
+[tool.ruff.lint.per-file-ignores]
+"webmodel/executor.py" = ["E501"]   # JavaScript run in the page is embedded as strings; its lines are not wrapped
+"tests/*" = ["E501"]                # one check per line reads better than wrapped assertions
+"examples/*" = ["E501"]

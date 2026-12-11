@@ -90,9 +90,9 @@ class EgressProxy:
         """Raise S.Blocked, or return the address to connect to."""
         s = settings()
         h = host.lower().strip("[]")
-        ips = None if S._is_ip(h) else await S.resolve_async(h)
+        ips = None if S.is_ip(h) else await S.resolve_async(h)
         S.check_host(h, port, relaxed=s.subresource_policy == "public", ips=ips)
-        if S._host_allowed_explicitly(h, s.allowed_hosts, port) or not ips:
+        if S.host_listed(h, s.allowed_hosts, port) or not ips:
             return h
         v4 = [ip for ip in ips if ":" not in ip]
         return (v4 or ips)[0]  # connect to the address that passed the check

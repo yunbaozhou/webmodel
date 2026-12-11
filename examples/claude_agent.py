@@ -2,7 +2,7 @@
 
     WM_URL=http://127.0.0.1:8800 ANTHROPIC_API_KEY=... python examples/claude_agent.py "任务描述"
 
-(Claude Desktop / Claude Code users don't need this: connect the MCP server instead, see AGENTS.md.)
+(Claude Desktop / Claude Code users don't need this: connect the MCP server instead, see docs/agent-integration.md.)
 """
 import json
 import os
@@ -11,8 +11,9 @@ import sys
 import httpx
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from webmodel.client import WebModel  # noqa: E402
 from function_calling_agent import SYSTEM  # noqa: E402
+
+from webmodel.client import WebModel  # noqa: E402
 
 
 def run(task: str, max_turns: int = 20) -> str:

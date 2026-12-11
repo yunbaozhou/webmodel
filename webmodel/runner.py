@@ -20,7 +20,7 @@ from playwright.async_api import async_playwright
 from . import kb as K
 from . import llm
 from . import locators as L
-from .analyzer import launch, settle, extract_page
+from .analyzer import extract_page, launch, settle
 
 
 class StepError(RuntimeError):

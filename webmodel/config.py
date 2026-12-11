@@ -1,4 +1,4 @@
-"""All settings, from environment variables (12-factor). See OPERATIONS.md for the full table."""
+"""All settings, from environment variables (12-factor). See docs/operations.md for the full table."""
 from __future__ import annotations
 
 import os

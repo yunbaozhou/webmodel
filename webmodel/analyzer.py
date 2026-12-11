@@ -16,15 +16,15 @@ from __future__ import annotations
 
 import asyncio
 import datetime as _dt
-import time as _time
 import os
 import re
 import sys
+import time as _time
 from collections import Counter
 from pathlib import Path
 from typing import Any
 
-from playwright.async_api import async_playwright, Page, Frame
+from playwright.async_api import Frame, Page, async_playwright
 
 from . import locators as L
 

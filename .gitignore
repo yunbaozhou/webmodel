@@ -1,19 +1,30 @@
-# secrets and local state: never commit
+# --- secrets and this machine's state: never commit
 keys.txt
-config.local.env
+.env
+config.env
 wm_data/
-backups/
 *.log
 .*.pid
+
+# --- Python
 .venv/
 __pycache__/
 *.egg-info/
-.DS_Store
-.acltest
-test-report.log
+.pytest_cache/
+.ruff_cache/
+build/
+dist/
+
+# --- console (frontend) build inputs; the build output in webmodel/console/ IS committed
 console/node_modules/
+console/dist/
+
+# --- real-website test bridge
 tests/realworld/.run/
 tests/realworld/inbox/
 tests/realworld/outbox/
-.pytest_cache/
-console/dist/
+
+# --- editors and operating systems
+.DS_Store
+.idea/
+.vscode/
