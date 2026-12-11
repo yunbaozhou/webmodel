@@ -216,9 +216,31 @@ def main():
         check("C18 creating a user shows a working key once", key.startswith("wm_") and WebModel(SRV, key).list_workflows() is not None)
         shot(page, "12-users")
         page.locator(".modal .btn.primary").click()
-        go(page, "system", ".stat")
-        check("C19 system page shows the settings in effect", "WM_ALLOWED_HOSTS" in page.content() and DEMO.split("://")[1] in page.content())
+        go(page, "system", "[data-network-policy] textarea")
+        np = page.locator("[data-network-policy]")
+        check("C19 system page shows the settings in effect", "WM_APPROVAL_MODE" in page.content()
+              and DEMO.split("://")[1] in np.locator("textarea").input_value() and np.locator("input[type=radio]").nth(1).is_checked())
         shot(page, "13-system")
+        # allowed sites are changed here, not in a config file: saved, in force at once, kept after a reload, resettable
+        np.locator("input[type=radio]").first.check()
+        np.locator("textarea").fill(np.locator("textarea").input_value() + "\nhttps://ERP.example.com/login")
+        np.locator(".btn.primary").click()
+        page.wait_for_timeout(700)
+        pol = admin.admin("get_network_policy")
+        page.reload()
+        go(page, "system", "[data-network-policy] textarea")
+        np = page.locator("[data-network-policy]")
+        check("C27 allowed sites can be changed in the console and apply without a restart",
+              pol["source"] == "console" and pol["restrict"] is False and "erp.example.com" in pol["hosts"]
+              and np.locator("input[type=radio]").first.is_checked() and "erp.example.com" in np.locator("textarea").input_value()
+              and np.locator(".btn.primary").is_disabled(), pol)
+        shot(page, "13b-system-unrestricted")
+        page.once("dialog", lambda d: d.accept())
+        np.locator(".btn.sm").click()                     # 恢復為啟動配置
+        page.wait_for_timeout(700)
+        pol = admin.admin("get_network_policy")
+        check("C28 the console setting can be dropped to return to the startup configuration",
+              pol["source"] == "startup" and pol["restrict"] is True and np.locator("input[type=radio]").nth(1).is_checked(), pol)
         go(page, "data", ".panel")
         page.wait_for_timeout(400)
         page.get_by_role("button", name="預覽").first.click()

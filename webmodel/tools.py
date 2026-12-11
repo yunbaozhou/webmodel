@@ -424,6 +424,25 @@ async def system_info() -> dict:
     return engine().system_info(me())
 
 
+async def get_network_policy() -> dict:
+    """Which sites sessions may reach right now: {restrict, hosts, subresource_policy, source, startup} (admin)."""
+    return engine().network_policy(me())
+
+
+async def set_network_policy(restrict: bool, hosts: list[str],
+                             subresource_policy: Literal["strict", "public"] = "strict") -> dict:
+    """Change which sites sessions may reach; in force immediately, no restart (admin).
+    restrict=false: any public website, plus the listed hosts (list internal addresses here).
+    restrict=true: only the listed hosts ('erp.corp.com', '*.corp.com', 'host:8443'); with subresource_policy
+    'public', pages of listed sites may still load read-only assets from any public host."""
+    return engine().set_network_policy(me(), restrict, hosts, subresource_policy)
+
+
+async def reset_network_policy() -> dict:
+    """Drop the policy saved from the console and return to the startup configuration (admin)."""
+    return engine().reset_network_policy(me())
+
+
 async def search_runs(status: Optional[str] = None, q: Optional[str] = None, limit: int = 50, offset: int = 0) -> dict:
     """Runs with filter, text search and paging: {total, items}."""
     return engine().db.search_runs(me().tenant, status, q, max(1, min(limit, 200)), max(0, offset))
@@ -471,7 +490,8 @@ ADMIN_TOOLS = [decide_approval, publish_workflow, workflow_versions, delete_work
                delete_secret, set_site, list_sites, create_schedule, list_schedules, set_schedule_enabled,
                run_schedule_now, delete_schedule, list_audit, list_changes, page_versions, rollback_page, remote_control, check_page,
                list_users, create_user, disable_user, rotate_user_key, purge_old_data,
-               overview, system_info, search_runs, search_approvals, search_audit, get_page, update_workflow]
+               overview, system_info, search_runs, search_approvals, search_audit, get_page, update_workflow,
+               get_network_policy, set_network_policy, reset_network_policy]
 TOOLS = AGENT_TOOLS
 BY_NAME = {f.__name__: f for f in AGENT_TOOLS}
 ADMIN_BY_NAME = {f.__name__: f for f in ADMIN_TOOLS}

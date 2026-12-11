@@ -32,6 +32,11 @@ class Settings:
 
     # network guard
     allowed_hosts: list[str] = field(default_factory=lambda: _list("WM_ALLOWED_HOSTS"))
+    # True: sessions may only reach allowed_hosts. False: any public website, plus allowed_hosts (which is then
+    # only needed for internal addresses). Unset: restricted exactly when a list is given, as before 3.4.
+    # These three are the *startup* network policy; an admin can replace it at runtime (admin console -> 系統),
+    # and the stored policy then wins over the environment until it is reset.
+    restrict_hosts: bool = field(default_factory=lambda: _b("WM_RESTRICT_HOSTS", bool(_list("WM_ALLOWED_HOSTS"))))
     block_private: bool = field(default_factory=lambda: _b("WM_BLOCK_PRIVATE", True))
     # strict: every request must match WM_ALLOWED_HOSTS. public: top-level navigations and write requests must match;
     # read-only sub-resources (scripts, images, CDN, iframes) may load from any public host

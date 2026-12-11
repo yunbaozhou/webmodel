@@ -610,11 +610,67 @@ async def test_mcp():
             check("P3 MCP without key rejected", True)
 
 
+# ------------------------------------------------------------------ P. network policy changed from the console
+def test_network_policy_runtime():
+    """The test server starts restricted to the demo site and the aux port. hidden = aux + 1 is a local address
+    that is not listed; it stands in for 'a site the admin has not allowed yet'."""
+    aux_port = int(os.environ.get("AUX_PORT", "18766"))
+    hidden = f"http://127.0.0.1:{aux_port + 1}/secret"
+    start = admin.admin("get_network_policy")
+    check("P1 the policy in force is readable and comes from the startup configuration",
+          start["source"] == "startup" and start["restrict"] is True and len(start["hosts"]) == 2, start)
+    ok1, m1 = raises(lambda: op.admin("set_network_policy", restrict=False, hosts=[]))
+    ok2, m2 = raises(lambda: viewer.admin("get_network_policy"))
+    check("P2 only an admin can read or change it (an agent cannot widen its own access)",
+          ok1 and "403" in m1 and ok2 and "403" in m2 and admin.admin("get_network_policy")["restrict"] is True, m1 + m2)
+    ok, msg = raises(lambda: op.open_session(url=hidden))
+    check("P3 a site that is not listed is refused", ok and "403" in msg and "WM_ALLOWED_HOSTS" in msg, msg)
+    try:
+        live = op.open_session(url=DEMO + "/shop/login.html")["session_id"]      # opened before the change
+        v = admin.admin("set_network_policy", restrict=True, hosts=start["hosts"] + [hidden], subresource_policy="strict")
+        check("P4 saving returns the new policy: pasted address reduced to host:port, source = console",
+              v["source"] == "console" and f"127.0.0.1:{aux_port + 1}" in v["hosts"] and v["updated_by"], v)
+        s = op.open_session(url=hidden)
+        txt = op.read_text(session_id=s["session_id"])["text"]
+        op.close_session(session_id=s["session_id"])
+        check("P5 the newly listed site opens at once, with no restart", "INTERNAL-SECRET" in txt, txt[:120])
+        r = op.act(session_id=live, steps=[{"action": "goto", "value": hidden}])
+        txt = op.read_text(session_id=live)["text"]
+        check("P6 a session that was already open follows the new policy too",
+              r["status"] == "ok" and "INTERNAL-SECRET" in txt, {"status": r["status"], "text": txt[:120]})
+        op.close_session(session_id=live)
+
+        admin.admin("set_network_policy", restrict=True, hosts=start["hosts"])
+        ok, msg = raises(lambda: op.open_session(url=hidden))
+        check("P7 removing the site refuses it again at once", ok and "403" in msg, msg)
+
+        v = admin.admin("set_network_policy", restrict=False, hosts=start["hosts"])
+        ok, msg = raises(lambda: op.open_session(url=hidden))
+        check("P8 'no restriction' still refuses internal addresses that are not listed",
+              v["restrict"] is False and ok and "private/internal" in msg, msg)
+        s = op.open_session(url=DEMO + "/shop/login.html")
+        op.close_session(session_id=s["session_id"])
+        ok, msg = raises(lambda: admin.admin("set_network_policy", restrict=True, hosts=[]))
+        ok2, msg2 = raises(lambda: admin.admin("set_network_policy", restrict=True, hosts=["not a host"]))
+        check("P9 a policy that would lock everything out, or a line that is not a site, is rejected with a reason",
+              ok and "at least one site" in msg and ok2 and "not a site" in msg2
+              and admin.admin("get_network_policy")["restrict"] is False, msg + " | " + msg2)
+    finally:
+        back = admin.admin("reset_network_policy")
+    ev = admin.admin("search_audit", event="network_policy_changed", limit=20)["items"]
+    check("P10 reset returns to the startup configuration; every change is in the audit log",
+          back["source"] == "startup" and back["restrict"] is True and back["hosts"] == start["hosts"] and len(ev) >= 4
+          and admin.admin("system_info")["settings"]["restrict_hosts"] is True, {"back": back, "events": len(ev)})
+    ok, msg = raises(lambda: op.open_session(url=hidden))
+    check("P11 after the reset the unlisted site is refused again", ok and "403" in msg, msg)
+
+
 if __name__ == "__main__":
     t0 = time.time()
     for fn in (test_auth, test_guard, test_shop_flow, test_runs, test_components, test_explore_safety,
                test_captcha_and_takeover, test_injection, test_heal_and_relogin, test_schedules_and_admin,
-               test_approval_hardening, test_guard_redirects, test_workflow_versions_and_runs, test_data_extraction,
+               test_approval_hardening, test_guard_redirects, test_network_policy_runtime,
+               test_workflow_versions_and_runs, test_data_extraction,
                test_real_world_patterns):
         print(f"--- {fn.__name__}")
         try:

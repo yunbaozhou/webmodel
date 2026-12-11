@@ -50,6 +50,8 @@ CREATE TABLE IF NOT EXISTS changes (
   id TEXT PRIMARY KEY, tenant TEXT, page_id TEXT, detected REAL, summary TEXT);
 CREATE TABLE IF NOT EXISTS sites (
   tenant TEXT, host TEXT, config TEXT, PRIMARY KEY (tenant, host));
+CREATE TABLE IF NOT EXISTS settings (
+  key TEXT PRIMARY KEY, value TEXT NOT NULL, updated REAL, updated_by TEXT);
 """
 
 ROLES = ("admin", "operator", "viewer")
@@ -505,6 +507,19 @@ class DB:
 
     def list_sites(self, tenant) -> list[dict]:
         return [{"host": r["host"], **json.loads(r["config"])} for r in self.q("SELECT * FROM sites WHERE tenant=?", (tenant,))]
+
+    # -------------------------------------------------------------- service-wide settings changed at runtime
+    def get_setting(self, key: str) -> dict | None:
+        r = self.q("SELECT * FROM settings WHERE key=?", (key,))
+        return {"value": json.loads(r[0]["value"]), "updated": r[0]["updated"], "updated_by": r[0]["updated_by"]} if r else None
+
+    def put_setting(self, key: str, value, by: str) -> None:
+        self.x("INSERT INTO settings(key,value,updated,updated_by) VALUES(?,?,?,?) ON CONFLICT(key) DO UPDATE SET "
+               "value=excluded.value, updated=excluded.updated, updated_by=excluded.updated_by",
+               (key, json.dumps(value, ensure_ascii=False), time.time(), by))
+
+    def delete_setting(self, key: str) -> bool:
+        return self.x("DELETE FROM settings WHERE key=?", (key,)) > 0
 
     # -------------------------------------------------------------- retention
     def purge(self, older_than_s: float, audit_older_than_s: float | None = None) -> dict[str, int]:

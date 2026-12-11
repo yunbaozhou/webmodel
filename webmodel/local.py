@@ -51,8 +51,8 @@ def read_env_file(path) -> dict:
 def build_env(root: Path, demo_port: int = 8765, base=None) -> dict:
     """Environment for the service: built-in local defaults, then config.env on top (it is the local configuration)."""
     env = dict(os.environ if base is None else base)
-    env.update({"WM_DATA": str(root / "wm_data"), "WM_LOG_JSON": "0",
-                "WM_ALLOWED_HOSTS": f"127.0.0.1:{demo_port},localhost:{demo_port}"})
+    env.update({"WM_DATA": str(root / "wm_data"), "WM_LOG_JSON": "0", "WM_RESTRICT_HOSTS": "0",
+                "WM_ALLOWED_HOSTS": f"127.0.0.1:{demo_port},localhost:{demo_port}"})   # the demo site is a local address
     if (root / "config.env").is_file():
         env.update(read_env_file(root / "config.env"))
     env["PYTHONUTF8"] = "1"            # logs and piped output are UTF-8 on every system
@@ -217,8 +217,7 @@ def start(root: Path, port: int | None, demo_port: int, demo: bool, browser: boo
         return 2
     ensure_browser(env)
     ensure_users(root, env)
-    print(f"== 允許訪問：{env.get('WM_ALLOWED_HOSTS') or '（未限制）'}"
-          f"（子資源策略：{env.get('WM_SUBRESOURCE_POLICY', 'strict')}）")
+    print("== 允許訪問哪些網站：在管理台「系統」頁查看和修改，保存後立即生效（啟動配置在 config.env）")
     py = sys.executable
     has_demo = demo and (root / "demo").is_dir()
     if has_demo and _port_busy(demo_port):

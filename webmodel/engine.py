@@ -40,7 +40,7 @@ from .db import DB
 from .egress import EgressProxy
 from .obs import Metrics, Notifier, log, warn
 
-VERSION = "3.3.0"
+VERSION = "3.4.0"
 
 
 class NeedsAction(Exception):
@@ -95,6 +95,9 @@ class Engine:
         self._run_tasks: dict[str, asyncio.Task] = {}   # runs executing right now (so cancel_run can stop them)
         self._cancelled: set[str] = set()
         self.limiter = S.RateLimiter(self.s.rate_limit_per_min)
+        # network policy: what the environment says at startup, replaced by the one saved from the admin console
+        self._startup_policy = self._policy_now()
+        self._load_network_policy()
         self.metrics.gauge("sessions_open", lambda: len(self.sessions))
         self.metrics.gauge("runs_paused", lambda: len(self.run_states))
 
@@ -1741,6 +1744,57 @@ class Engine:
                        "uptime_s": int(now - self.metrics.started), "version": VERSION},
         }
 
+    # ----------------------------------------------------------------- network policy (changeable while running)
+    def _policy_now(self) -> dict:
+        s = self.s
+        return {"restrict": bool(s.restrict_hosts), "hosts": list(s.allowed_hosts), "subresource_policy": s.subresource_policy}
+
+    def _load_network_policy(self) -> None:
+        row = self.db.get_setting("network_policy")
+        if not row:
+            return
+        try:
+            v = row["value"]
+            S.apply_network_policy(v["restrict"], S.normalize_hosts(v["hosts"]), v["subresource_policy"])
+        except Exception as e:          # a damaged row must not stop the service: fall back to the startup policy
+            warn(f"stored network policy ignored: {e}")
+
+    def network_policy(self, p: S.Principal) -> dict:
+        """The policy in force, where it comes from, and what a reset would restore."""
+        p.require("admin")
+        row = self.db.get_setting("network_policy")
+        return {**self._policy_now(), "source": "console" if row else "startup",
+                "updated": row["updated"] if row else None, "updated_by": row["updated_by"] if row else None,
+                "startup": self._startup_policy, "block_private": self.s.block_private}
+
+    def set_network_policy(self, p: S.Principal, restrict: bool, hosts: list[str],
+                           subresource_policy: str = "strict") -> dict:
+        """Replace the network policy. In force for the next request and connection; nothing is restarted."""
+        p.require("admin")
+        if subresource_policy not in ("strict", "public"):
+            raise ValueError("subresource_policy must be 'strict' or 'public'")
+        hosts = S.normalize_hosts(hosts)
+        if restrict and not hosts:
+            raise ValueError("list at least one site before turning the restriction on (otherwise nothing could be opened)")
+        before = self._policy_now()
+        new = {"restrict": bool(restrict), "hosts": hosts, "subresource_policy": subresource_policy}
+        self.db.put_setting("network_policy", new, p.label)
+        S.apply_network_policy(new["restrict"], hosts, subresource_policy)
+        self._audit(p, "network_policy_changed", {"before": before, "after": new})
+        self.notifier.emit("system", p.tenant, what="network_policy")
+        return self.network_policy(p)
+
+    def reset_network_policy(self, p: S.Principal) -> dict:
+        """Forget the policy saved from the console; the startup configuration (environment) is in force again."""
+        p.require("admin")
+        before = self._policy_now()
+        self.db.delete_setting("network_policy")
+        sp = self._startup_policy
+        S.apply_network_policy(sp["restrict"], sp["hosts"], sp["subresource_policy"])
+        self._audit(p, "network_policy_changed", {"before": before, "after": sp, "reset": True})
+        self.notifier.emit("system", p.tenant, what="network_policy")
+        return self.network_policy(p)
+
     def system_info(self, p: S.Principal) -> dict:
         p.require("admin")
         s = self.s
@@ -1751,7 +1805,8 @@ class Engine:
             "version": VERSION, "uptime_s": int(time.time() - self.metrics.started),
             "browser": bool(self._browser and self._browser.is_connected()), "egress_proxy": bool(self.proxy),
             "blocked_connections": self.proxy.blocked if self.proxy else 0,
-            "settings": {"allowed_hosts": s.allowed_hosts, "subresource_policy": s.subresource_policy,
+            "settings": {"allowed_hosts": s.allowed_hosts, "restrict_hosts": s.restrict_hosts,
+                         "subresource_policy": s.subresource_policy,
                          "block_private": s.block_private, "approval_mode": s.approval_mode, "approval_bind": s.approval_bind,
                          "approval_ttl_s": s.approval_ttl_s, "heal_mode": s.heal_mode, "dialog_policy": s.dialog_policy,
                          "max_sessions": s.max_sessions, "max_sessions_per_user": s.max_sessions_per_user,

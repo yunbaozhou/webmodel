@@ -70,7 +70,8 @@ def main():
         info = get("/v1/admin/system_info", keys.get("ADMIN_KEY", "")).get("result", {})
         st = info.get("settings", {})
         check("L3 config.env is applied (BOM, CRLF, quotes and comments handled)",
-              st.get("allowed_hosts") == ["example.test:8443", "127.0.0.1:8765"] and st.get("subresource_policy") == "strict",
+              st.get("allowed_hosts") == ["example.test:8443", "127.0.0.1:8765"] and st.get("subresource_policy") == "strict"
+              and st.get("restrict_hosts") is False,      # a local install does not restrict public websites by default
               st)
         check("L4 data, log and pid files live in the project folder", (root / "wm_data" / "webmodel.db").exists()
               and (root / "server.log").exists() and (root / ".server.pid").exists())
