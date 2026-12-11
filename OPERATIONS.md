@@ -47,9 +47,10 @@ WM_ALLOWED_HOSTS=erp.mycorp.com,oa.mycorp.com webmodel serve --host 0.0.0.0 --po
 |---|---|---|
 | `WM_DATA` | `./wm_data` | 數據目錄：`webmodel.db`、`secret.key`、`traces/`、`shots/`、`states/`、`uploads/`、`downloads/` |
 | `WM_HOST` / `WM_PORT` | 127.0.0.1 / 8800 | 監聽地址 |
-| `WM_ALLOWED_HOSTS` | 空 | 允許訪問的域名，逗號分隔，支持 `*.corp.com`，可以帶端口（`erp.corp.com:8443`、`127.0.0.1:8765`）；不帶端口表示任意端口。**生產環境必設** |
+| `WM_ALLOWED_HOSTS` | 空 | 列出的網站，逗號分隔，支持 `*.corp.com`，可以帶端口（`erp.corp.com:8443`、`127.0.0.1:8765`）；不帶端口表示任意端口。限制時這就是全部允許的網站；不限制時用來另外放行內網或本機地址。**啟動配置**，見下面「運行中修改允許訪問的網站」 |
+| `WM_RESTRICT_HOSTS` | 有列表時為 1，否則 0 | `1`：只允許 `WM_ALLOWED_HOSTS` 列出的網站。`0`：不限制，任何公網網站都能打開（內網地址仍要列出才行）。沒設時沿用舊行為：設了列表就限制。**啟動配置** |
 | `WM_BLOCK_PRIVATE` | 1 | 禁止訪問內網、回環、雲元數據地址（白名單裡明確列出的除外） |
-| `WM_SUBRESOURCE_POLICY` | strict | `strict`：頁面發出的每個請求都必須在白名單裡（內部系統）。`public`：頁面本身的跳轉和所有寫請求必須在白名單裡，圖片、腳本、樣式、iframe 等只讀資源可以來自任意公網地址（訪問依賴 CDN 的公網網站時用）；內網地址在兩種模式下都被拒絕 |
+| `WM_SUBRESOURCE_POLICY` | strict | 只在限制時有用，**啟動配置**。`strict`：頁面發出的每個請求都必須在白名單裡（內部系統）。`public`：頁面本身的跳轉和所有寫請求必須在白名單裡，圖片、腳本、樣式、iframe 等只讀資源可以來自任意公網地址（訪問依賴 CDN 的公網網站時用）；內網地址在兩種模式下都被拒絕 |
 | `WM_EGRESS_PROXY` | 1 | 瀏覽器所有連接經過內置出口代理，在連接層再執行一遍網絡策略。設為 0 只在排查問題時用 |
 | `WM_UPSTREAM_PROXY` | 空 | 服務器需要經公司代理上網時填，如 `http://proxy.corp:3128`（出口代理會串到它後面） |
 | `WM_ALLOW_SELF` | 0 | 默認禁止會話打開 webmodel 自己的端口（管理台、API）。不要打開 |
@@ -66,7 +67,7 @@ WM_ALLOWED_HOSTS=erp.mycorp.com,oa.mycorp.com webmodel serve --host 0.0.0.0 --po
 | `WM_MAX_STEPS_PER_CALL` | 60 | 每次 act 最多步驟數 |
 | `WM_MAX_ELEMENTS` | 400 | 每個頁面最多建模多少個元素 |
 | `WM_VERIFY_BUDGET_S` | 6 | 每次建模最多花多少秒驗證定位器。超出的元素先只保留頁面內已驗證的 css 定位器，下次訪問補全。大頁面首次打開的耗時大致等於這個值 |
-| `WM_STEP_SHOTS` | runs | 逐步截圖：`runs` 工作流運行的每一步（管理台運行時間軸用）、`all`、`off`。截圖會拍到頁面上的業務數據，按 `WM_RETENTION_DAYS` 清理 |
+| `WM_STEP_SHOTS` | all | 逐步截圖：`all` 工作流運行和 agent 臨時會話的每一步（管理台的運行時間軸和會話歷史用）、`runs` 只給工作流運行、`off`。截圖會拍到頁面上的業務數據，按 `WM_RETENTION_DAYS` 清理；每張約幾十到一百多 KB，每步多花 0.1–0.3 秒 |
 | `WM_WORKERS` | 4 | 工作流並發運行數 |
 | `WM_RATE_LIMIT` | 240 | 每用戶每分鐘調用次數 |
 | `WM_TRACE` | on_failure | 保存 Playwright trace：`off` / `on_failure` / `always` |
@@ -83,6 +84,19 @@ WM_ALLOWED_HOSTS=erp.mycorp.com,oa.mycorp.com webmodel serve --host 0.0.0.0 --po
 | `WM_CHROME` / `WM_USE_BUNDLED` | | 指定瀏覽器的完整路徑 / 使用 Playwright 自帶瀏覽器。默認自動查找 Google Chrome；Windows 上找不到 Chrome 時用 Microsoft Edge |
 | `WM_STDIO_KEY` | | stdio 模式使用的 API key（不設時以 operator 身份 `local-agent` 運行） |
 | `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` + `OPENAI_BASE_URL` + `WM_MODEL` | | 可選：服務端 `instruct` 規劃，以及 LLM 輔助的修復匹配 |
+
+### 運行中修改允許訪問的網站
+
+允許訪問哪些網站不需要改配置文件、不需要重啟：管理員在管理台「系統 → 允許訪問的網站」裡選「不限制」或「只允許下面列出的網站」、
+編輯列表、保存，下一個請求和連接就按新策略執行（已經打開的會話也一樣）。也可以用接口：`POST /v1/admin/call`，
+工具 `get_network_policy`、`set_network_policy {restrict, hosts, subresource_policy}`、`reset_network_policy`。
+
+- 保存後的策略存在數據庫裡，**從此優先於環境變量**，重啟後仍然有效；「恢復為啟動配置」刪除它，回到上面三個環境變量的值。
+- 只有 admin 能看和改；每次修改記入審計日誌（事件 `network_policy_changed`，含修改前後的值）。agent 用的 operator key 改不了。
+- 策略是整個服務的（所有租戶共用一個）。
+- 「不限制」只放開公網網站。內網、回環、雲元數據地址仍然要明確列出才能訪問，webmodel 自己的端口永遠不能從會話裡打開。
+- 不限制意味著 agent（以及它讀到的網頁內容裡可能夾帶的指令）可以把頁面上的數據發到任何公網網站。處理內部數據的團隊服務器
+  建議選「只允許下面列出的網站」；本機試用默認不限制。
 
 ## 3. 安全模型
 
@@ -144,7 +158,7 @@ WM_ALLOWED_HOSTS=erp.mycorp.com,oa.mycorp.com webmodel serve --host 0.0.0.0 --po
 ## 7. 測試
 
 ```bash
-python tests/run_all.py  # 單元（32 項）+ 生產集成（112 項）+ 管理台瀏覽器測試（26 項）+ 本機安裝（12 項），自動起演示站和服務
+python tests/run_all.py  # 單元（38 項）+ 生產集成（136 項）+ 管理台瀏覽器測試（31 項）+ 本機安裝（12 項），自動起演示站和服務
 ```
 改了 `console/` 下的源碼後：`cd console && npm ci && npm run build`（輸出到 `webmodel/console/`），再跑測試。
 界面文字以繁體中文為鍵：英文在 `console/src/en.json`，簡體由 `python console/scripts/i18n.py` 生成。

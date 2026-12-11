@@ -1,4 +1,4 @@
-# webmodel 3.3：給 AI Agent 用的生產級網頁操作服務
+# webmodel 3.5：給 AI Agent 用的生產級網頁操作服務
 
 把網頁變成**結構化模型**（元素 id、角色、名稱、選項、所在行、隱藏的彈窗和下拉），
 Agent 讀模型、批量下步驟，系統用 Playwright **確定性執行**：不靠截圖，也不用每一步問模型。
@@ -39,7 +39,7 @@ export WM_DATA=./wm_data
 webmodel user add admin --role admin            # 管理員 key（審批、發布）
 webmodel user add my-agent --role operator      # 給 agent 用的 key
 WM_ALLOWED_HOSTS=erp.mycorp.com webmodel serve  # http://127.0.0.1:8800  /admin  /docs  /mcp
-python tests/run_all.py                         # 全量測試（三個系統通用）：32 項單元 + 112 項集成 + 26 項管理台 + 12 項本機安裝
+python tests/run_all.py                         # 全量測試（三個系統通用）：38 項單元 + 136 項集成 + 31 項管理台 + 12 項本機安裝
 ```
 Docker：`docker compose run --rm webmodel webmodel user add admin --role admin && docker compose up -d`
 
@@ -73,7 +73,7 @@ save_workflow("refund", sid, params={account, order_no, reason, note}, success={
 去重，並可存成 CSV/JSON 數據集；`network_data` 直接拿頁面自己從接口取回的 JSON。agent 拿到記錄後自行分析。
 提取步驟會被錄進工作流，發布後可以定時無人值守採集。
 
-**安全**：API key + 角色 + 租戶；域名（可帶端口）白名單和防 SSRF，在請求層和連接層（出口代理）兩道執行，
+**安全**：API key + 角色 + 租戶；可在管理台開關和編輯的網站白名單（改了立即生效）、始終生效的防 SSRF，在請求層和連接層（出口代理）兩道執行，
 重定向、WebSocket 都繞不過；高風險操作人工審批（申請人不能自批，審批綁定審批人看到的表單內容，改了就要重批）；
 表單裡按 Enter、彈窗裡的「確定」按所屬表單/彈窗的內容分級；管理工具默認只有 admin 能調用；
 confirm 對話框默認取消；密碼自動參數化 + 加密密鑰庫 + 全鏈路脫敏；提示詞注入標記；審計；限流。
@@ -112,9 +112,9 @@ webmodel/
 console/         管理台源碼（React + TypeScript + Vite）；`npm run build` 輸出到 webmodel/console/（已提交，部署不需要 Node）
 deploy/          systemd 單元、環境變量示例、Caddy 配置、每日備份腳本
 demo/            演示站：shop（登錄→列表→詳情→退款彈窗）、lab（組件、驗證碼、注入、風險、航班列表、查詢參數路由、真實網站裡見到的表單寫法）
-tests/           unit/（28 項）、test_production.py（112 項）、test_console.py（26 項，真瀏覽器點管理台）、run_all.sh
+tests/           unit/（38 項）、test_production.py（136 項）、test_console.py（31 項，真瀏覽器點管理台）、test_local.py（12 項）、run_all.py
                  realworld/（真實網站測試橋和記錄）
-config.env       本機配置（允許訪問的網站、子資源策略、時區），啟動腳本會讀取
+config.env       本機的啟動配置（時區、網站訪問的初始設置）；允許訪問哪些網站平時在管理台「系統」頁改，不用重啟
 CHANGELOG.md     版本變更記錄
 examples/        function_calling_agent.py（OpenAI 兼容）、claude_agent.py
 skills/webmodel/SKILL.md   給 agent 的使用規則

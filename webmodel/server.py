@@ -324,8 +324,9 @@ def preflight(host: str):
                "(or set WM_API_TOKEN for a single shared admin key; WM_DEV=1 allows unauthenticated local use)")
         if not (local and s.dev_mode):
             raise SystemExit(msg)
-    if not local and not s.allowed_hosts:
-        print("WARNING: WM_ALLOWED_HOSTS is empty: agents may open any public website.", file=sys.stderr)
+    if not local and not s.restrict_hosts:
+        print("WARNING: sites are not restricted at startup: agents may open any public website "
+              "(set WM_ALLOWED_HOSTS, or turn the restriction on in the admin console -> 系統).", file=sys.stderr)
     if s.subresource_policy not in ("strict", "public"):
         raise SystemExit("WM_SUBRESOURCE_POLICY must be 'strict' or 'public'")
 

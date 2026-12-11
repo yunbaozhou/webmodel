@@ -25,10 +25,10 @@ if [ ! -x "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" ]; then
   export WM_USE_BUNDLED=1
 fi
 
-# 本機配置：寫在 config.env 裡（允許訪問的網站、時區等），改配置不需要動這個腳本
+# 啟動配置：寫在 config.env 裡（時區、網站訪問的初始設置等），改配置不需要動這個腳本
 export WM_DATA="$(pwd)/wm_data" WM_ALLOWED_HOSTS="127.0.0.1:8765,localhost:8765" WM_LOG_JSON=0 WM_TZ="Asia/Jakarta"
 if [ -f config.env ]; then set -a; . ./config.env; set +a; fi
-echo "== 允許訪問：$WM_ALLOWED_HOSTS（子資源策略：${WM_SUBRESOURCE_POLICY:-strict}）"
+echo "== 允許訪問哪些網站：在管理台「系統」頁查看和修改，保存後立即生效（啟動配置在 config.env）"
 
 # 3. 首次運行：創建用戶，key 寫進 keys.txt（只有你能讀）
 if [ ! -f keys.txt ]; then

@@ -13,6 +13,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 def env(monkeypatch, tmp_path):
     monkeypatch.setenv("WM_DATA", str(tmp_path / "data"))
     monkeypatch.setenv("WM_ALLOWED_HOSTS", "")
+    monkeypatch.delenv("WM_RESTRICT_HOSTS", raising=False)
     monkeypatch.setenv("WM_BLOCK_PRIVATE", "1")
     monkeypatch.delenv("WM_API_TOKEN", raising=False)
     monkeypatch.delenv("WM_TZ", raising=False)
@@ -504,3 +505,131 @@ def test_listed_download_paths_use_forward_slashes(tmp_path):
     d.mkdir(parents=True)
     (d / "flights.csv").write_text("a")
     assert e.list_files(p)["downloads"] == ["datasets/flights.csv"]   # the same on Windows: it is used in URLs
+
+
+# ---------------------------------------------------------------- network policy that can change while running
+PUBLIC_IP, INTERNAL_IP = ["93.184.216.34"], ["10.0.0.7"]
+
+
+def test_restriction_default_follows_the_environment(monkeypatch):
+    from webmodel import config
+    assert config.reset_settings() is None and config.settings().restrict_hosts is False     # nothing set: open
+    monkeypatch.setenv("WM_ALLOWED_HOSTS", "erp.corp.com")
+    config.reset_settings()
+    assert config.settings().restrict_hosts is True          # a list alone restricts, as before 3.4
+    monkeypatch.setenv("WM_RESTRICT_HOSTS", "0")
+    config.reset_settings()
+    s = config.settings()
+    assert s.restrict_hosts is False and s.allowed_hosts == ["erp.corp.com"]   # listed, but not the only ones
+
+
+def test_unrestricted_allows_public_sites_and_only_listed_internal_ones():
+    from webmodel import security as S
+    S.apply_network_policy(False, ["127.0.0.1:8765", "erp.intra"], "strict")
+    S.check_host("example.com", 443, ips=PUBLIC_IP)                       # any public website
+    S.check_host("127.0.0.1", 8765)                                       # listed local address
+    S.check_host("erp.intra", 443, ips=INTERNAL_IP)                       # listed internal system
+    with pytest.raises(S.Blocked, match="private/internal"):
+        S.check_host("wiki.intra", 443, ips=INTERNAL_IP)                  # internal and not listed
+    with pytest.raises(S.Blocked):
+        S.check_host("127.0.0.1", 5432)                                   # another local service
+    with pytest.raises(S.Blocked, match="private/internal"):
+        S.check_host("rebind.example.com", 443, ips=PUBLIC_IP + INTERNAL_IP)   # a public name pointing inside
+
+
+def test_restricted_allows_only_listed_sites_and_changes_apply_at_once():
+    from webmodel import security as S
+    gen = S.policy_gen
+    S.apply_network_policy(True, ["erp.corp.com"], "strict")
+    assert S.policy_gen == gen + 1
+    S.check_host("erp.corp.com", 443, ips=PUBLIC_IP)
+    with pytest.raises(S.Blocked, match="not in WM_ALLOWED_HOSTS"):
+        S.check_host("example.com", 443, ips=PUBLIC_IP)
+    S.check_host("cdn.example.com", 443, relaxed=True, ips=PUBLIC_IP)     # 'public' sub-resource of an allowed page
+    S.apply_network_policy(True, ["erp.corp.com", "example.com"], "strict")   # added in the console: no restart
+    S.check_host("example.com", 443, ips=PUBLIC_IP)
+    S.apply_network_policy(False, [], "strict")
+    S.check_host("anything.example.org", 443, ips=PUBLIC_IP)
+    with pytest.raises(ValueError):
+        S.apply_network_policy(True, ["a.com"], "sometimes")
+
+
+def test_normalize_hosts():
+    from webmodel.security import normalize_hosts
+    assert normalize_hosts(["ERP.corp.com ", "https://oa.corp.com:8443/login?x=1", "*.corp.com", "10.0.0.5", "[::1]:80",
+                            "erp.corp.com", "http://127.0.0.1:8765/shop/", ""]) == \
+        ["erp.corp.com", "oa.corp.com:8443", "*.corp.com", "10.0.0.5", "[::1]:80", "127.0.0.1:8765"]
+    for bad in ("a b", "http://", "x/y", "host:99999", "-bad", "a..b", "*.", "javascript:alert(1)"):
+        with pytest.raises(ValueError):
+            normalize_hosts([bad])
+    with pytest.raises(ValueError):
+        normalize_hosts([f"h{i}.com" for i in range(501)])
+
+
+def test_network_policy_is_stored_audited_and_survives_a_restart(monkeypatch):
+    from webmodel import config, security as S
+    from webmodel.engine import Engine
+    monkeypatch.setenv("WM_ALLOWED_HOSTS", "127.0.0.1:8765")
+    config.reset_settings()
+    e = Engine()
+    admin, op = S.Principal("boss", "u1", "default", "admin"), S.Principal("bot", "u2", "default", "operator")
+    v = e.network_policy(admin)
+    assert v["source"] == "startup" and v["restrict"] is True and v["hosts"] == ["127.0.0.1:8765"]
+    with pytest.raises(PermissionError):
+        e.set_network_policy(op, False, [])                       # agents cannot widen their own access
+    with pytest.raises(PermissionError):
+        e.network_policy(op)
+    with pytest.raises(ValueError):
+        e.set_network_policy(admin, True, [])                     # would lock every site out
+    with pytest.raises(ValueError):
+        e.set_network_policy(admin, True, ["not a host"])
+    v = e.set_network_policy(admin, False, ["http://127.0.0.1:8765/shop", "ERP.intra"], "public")
+    assert (v["source"], v["restrict"], v["hosts"], v["subresource_policy"]) == \
+        ("console", False, ["127.0.0.1:8765", "erp.intra"], "public")
+    assert "boss" in v["updated_by"] and v["startup"]["restrict"] is True
+    S.check_host("example.com", 443, ips=PUBLIC_IP)               # in force without a restart
+    ev = [a for a in e.db.search_audit("default", None, "network_policy_changed", None, None, None, None, None, 10, 0)["items"]]
+    assert ev and "before" in ev[0]["detail"] and "after" in ev[0]["detail"]
+
+    config.reset_settings()                                       # "restart": the environment still says restricted
+    e2 = Engine()
+    assert e2.network_policy(admin)["source"] == "console" and config.settings().restrict_hosts is False
+    S.check_host("example.com", 443, ips=PUBLIC_IP)
+
+    v = e2.reset_network_policy(admin)                            # back to what the environment says
+    assert v["source"] == "startup" and v["restrict"] is True and v["hosts"] == ["127.0.0.1:8765"]
+    with pytest.raises(S.Blocked):
+        S.check_host("example.com", 443, ips=PUBLIC_IP)
+    e2.db.put_setting("network_policy", {"restrict": True}, "x")  # a damaged row must not stop the service
+    config.reset_settings()
+    assert Engine().network_policy(admin)["restrict"] is True
+
+
+# ---------------------------------------------------------------- history of ad-hoc sessions
+def test_session_history_records_are_kept_apart_from_workflow_runs():
+    import time
+    from webmodel import config
+    from webmodel.db import DB
+    assert config.settings().step_shots == "all"          # sessions get a picture per step unless turned off
+    db = DB(config.settings().data / "t.db")
+    wf = db.create_run("default", "bot(u1)", "workflow", "refund@v1", {})
+    mine = db.create_run("default", "bot(u1)", "session", "https://erp.corp.com/login", {"url": "https://erp.corp.com/login",
+                                                                                         "session_id": "s_1", "steps": 4, "failed": 1})
+    theirs = db.create_run("default", "ann(u2)", "session", "https://oa.corp.com/", {"url": "https://oa.corp.com/", "session_id": "s_2"})
+    other_tenant = db.create_run("acme", "bot(u1)", "session", "https://x.example/", {})
+    for rid in (mine, theirs, other_tenant):
+        db.update_run(rid, status="running", started=time.time())
+
+    assert [r["id"] for r in db.list_runs("default")] == [wf]                     # the agent tool
+    assert [r["id"] for r in db.search_runs("default")["items"]] == [wf]          # the console's Runs page
+    assert len(db.run_stats("default", 0)) == 1                                   # charts and success rate
+    got = db.search_session_runs("default", "bot(u1)", None)
+    assert got["total"] == 1 and got["items"][0]["id"] == mine
+    assert (got["items"][0]["steps"], got["items"][0]["failed"], got["items"][0]["url"]) == (4, 1, "https://erp.corp.com/login")
+    assert {r["id"] for r in db.search_session_runs("default", None, None)["items"]} == {mine, theirs}   # admin
+    assert [r["id"] for r in db.search_session_runs("default", None, "oa.corp")["items"]] == [theirs]
+
+    db.update_run(wf, status="running")
+    db.reconcile_interrupted()                # service restarted: sessions are gone, workflow runs were interrupted
+    assert db.get_run("default", mine)["status"] == "closed" and "restarted" in db.get_run("default", mine)["error"]
+    assert db.get_run("default", wf)["status"] == "failed"

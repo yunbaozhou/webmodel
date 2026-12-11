@@ -8,7 +8,8 @@ import type { Me } from "../App";
 const STATUSES = ["", "running", "needs_approval", "needs_human", "succeeded", "failed", "cancelled", "queued"];
 const STEP_ICON: Record<string, any> = { ok: Check, error: XIcon, needs_approval: Clock, needs_human: Hand, skipped: Minus };
 
-function RunDetail({ id, me }: { id: string; me: Me }) {
+// Timeline of a workflow run, and of an ad-hoc session's history (a run record of kind "session").
+export function RunDetail({ id, me }: { id: string; me: Me }) {
   const { data: run, error, reload } = useAsync<any>(() => call("get_run", { run_id: id }), [id]);
   useLive(["run", "approval"], () => reload(true));
   const steps: any[] = run?.result?.steps || [];
@@ -36,14 +37,16 @@ function RunDetail({ id, me }: { id: string; me: Me }) {
   }, [playing, steps.length]);
   if (!run) return <Loading error={error} />;
   const cur = steps[sel];
-  const paused = ["needs_approval", "needs_human"].includes(run.status);
-  const live = ["queued", "running"].includes(run.status) || paused;
+  const isSession = run.kind === "session";
+  const paused = !isSession && ["needs_approval", "needs_human"].includes(run.status);
+  const live = !isSession && (["queued", "running"].includes(run.status) || paused);
   const canAct = me.role !== "viewer";
   const outputs = run.result?.outputs || {};
   return (
     <div className="page">
       <div className="row">
-        <a className="btn ghost sm" href="#/runs"><ArrowLeft size={14} />{t("全部運行")}</a>
+        {isSession ? <a className="btn ghost sm" href="#/sessions/history"><ArrowLeft size={14} />{t("會話歷史")}</a>
+          : <a className="btn ghost sm" href="#/runs"><ArrowLeft size={14} />{t("全部運行")}</a>}
       </div>
       <div className="panel">
         <div className="panel-body row" style={{ gap: 16 }}>
@@ -55,6 +58,7 @@ function RunDetail({ id, me }: { id: string; me: Me }) {
             </div>
           </div>
           {paused && canAct && <Btn kind="primary" onClick={async () => { const r = await call("resume_run", { run_id: id }); toast(t("運行已繼續") + "：" + r.status); reload(true); }}><Play size={14} />{t("繼續運行")}</Btn>}
+          {isSession && run.session_id && <a className="btn" href={"#/sessions/" + run.session_id}>{t("查看實時畫面")}</a>}
           {run.status === "needs_approval" && <a className="btn" href="#/approvals">{t("去審批")}</a>}
           {run.status === "needs_human" && run.session_id && <a className="btn" href={"#/sessions/" + run.session_id}>{t("接管會話")}</a>}
           {live && canAct && <Btn kind="danger" onClick={() => confirmDo(t("取消這次運行？瀏覽器會話會被關閉。"), async () => { await call("cancel_run", { run_id: id }); toast(t("已取消")); reload(true); })}>{t("取消運行")}</Btn>}
@@ -64,7 +68,7 @@ function RunDetail({ id, me }: { id: string; me: Me }) {
       </div>
       <div className="grid cols-main" style={{ gridTemplateColumns: "minmax(0, 1fr) minmax(0, 1.25fr)", alignItems: "start" }}>
         <Panel title={`${t("步驟")}（${steps.length}）`}>
-          {steps.length === 0 ? <Empty title={t("還沒有步驟記錄")} hint={live ? t("運行開始後，步驟會逐條出現在這裡。") : undefined} /> : (
+          {steps.length === 0 ? <Empty title={t("還沒有步驟記錄")} hint={live ? t("運行開始後，步驟會逐條出現在這裡。") : isSession ? t("agent 在這個會話裡每做一步，這裡就多一條。只打開頁面、沒有操作的會話沒有步驟。") : undefined} /> : (
             <div className="rail">
               {steps.map((s, i) => {
                 const Icon = STEP_ICON[s.status] || Minus;
@@ -105,6 +109,9 @@ function RunDetail({ id, me }: { id: string; me: Me }) {
               {cur && (
                 <dl className="kv">
                   <dt>{t("動作")}</dt><dd><b>{cur.action}</b> {cur.name} {cur.element && <span className="faint mono">{cur.element}</span>}</dd>
+                  {cur.value != null && <><dt>{t("填入的值")}</dt><dd className="break">{typeof cur.value === "string" ? cur.value : JSON.stringify(cur.value)}</dd></>}
+                  {cur.by && <><dt>{t("操作人")}</dt><dd>{cur.by}（{t("人工接管")}）</dd></>}
+                  {cur.ts && isSession && <><dt>{t("時間")}</dt><dd><Time ts={cur.ts} /></dd></>}
                   {cur.via && <><dt>{t("定位方式")}</dt><dd className="mono break">{cur.via}</dd></>}
                   {cur.heal && <><dt>{t("修復")}</dt><dd>{cur.heal.from} → {cur.heal.to}（{cur.heal.method}，{cur.heal.decision}）</dd></>}
                   {cur.requests && <><dt>{t("發出的寫請求")}</dt><dd className="mono break">{cur.requests.join("\n")}</dd></>}
@@ -116,7 +123,7 @@ function RunDetail({ id, me }: { id: string; me: Me }) {
             </div>
           </Panel>
           {Object.keys(outputs).length > 0 && <Panel title={t("運行輸出")}><Json value={outputs} /></Panel>}
-          {run.params && Object.keys(run.params).length > 0 && <Panel title={t("參數")}><Json value={run.params} /></Panel>}
+          {!isSession && run.params && Object.keys(run.params).length > 0 && <Panel title={t("參數")}><Json value={run.params} /></Panel>}
         </div>
       </div>
     </div>

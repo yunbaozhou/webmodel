@@ -176,7 +176,7 @@ def check_host(host: str, port: int, *, relaxed: bool = False, ips: list[str] | 
     if _is_self(host, port, ips):
         raise Blocked(f"{host}:{port} is the webmodel service itself; sessions may not open it")
     explicit = _host_allowed_explicitly(host, s.allowed_hosts, port)
-    if s.allowed_hosts and not explicit and not relaxed:
+    if s.restrict_hosts and not explicit and not relaxed:
         shown = host if port in (80, 443) else f"{host}:{port}"
         raise Blocked(f"host {shown} not in WM_ALLOWED_HOSTS")
     if s.block_private and not explicit:
@@ -186,10 +186,58 @@ def check_host(host: str, port: int, *, relaxed: bool = False, ips: list[str] | 
             raise Blocked(f"host {host} resolves to a private/internal address; add it to WM_ALLOWED_HOSTS to allow")
 
 
+# --- the network policy can be changed while the service runs (admin console). policy_gen tells per-session
+#     request guards that their cached decisions are stale.
+policy_gen = 0
+_HOST_ENTRY = re.compile(r"^(\*\.)?[a-z0-9_]([a-z0-9_.-]*[a-z0-9_])?(:\d{1,5})?$|^\[[0-9a-f:.]+\](:\d{1,5})?$")
+
+
+def normalize_hosts(entries) -> list[str]:
+    """Clean a list of allowed sites typed by a person: 'erp.corp.com', '*.corp.com', 'host:8443', '10.0.0.5', '[::1]:80'.
+    A pasted address ('https://erp.corp.com/login') is reduced to its host (and port, if it names one).
+    Raises ValueError naming the first entry that is not a host."""
+    out: list[str] = []
+    for raw in entries or []:
+        e = str(raw).strip().lower()
+        if not e:
+            continue
+        if "://" in e:
+            parts = urlsplit(e)
+            try:
+                port = parts.port
+            except ValueError:
+                raise ValueError(f"not a site: {raw!r}") from None
+            host = parts.hostname or ""
+            if ":" in host:
+                host = f"[{host}]"
+            e = host + (f":{port}" if port else "")
+        e = e.rstrip("/")
+        if not _HOST_ENTRY.match(e) or ".." in e:
+            raise ValueError(f"not a site: {raw!r} (write a host such as erp.corp.com, *.corp.com or host:8443)")
+        _, port = _split_entry(e)
+        if port is not None and not 0 < port < 65536:
+            raise ValueError(f"bad port in {raw!r}")
+        if e not in out:
+            out.append(e)
+    if len(out) > 500:
+        raise ValueError("too many sites (limit: 500)")
+    return out
+
+
+def apply_network_policy(restrict: bool, hosts: list[str], subresource_policy: str) -> None:
+    """Make a network policy the one in force, for requests and connections from now on (no restart)."""
+    global policy_gen
+    if subresource_policy not in ("strict", "public"):
+        raise ValueError("subresource_policy must be 'strict' or 'public'")
+    s = settings()
+    s.restrict_hosts, s.allowed_hosts, s.subresource_policy = bool(restrict), list(hosts), subresource_policy
+    policy_gen += 1
+
+
 def check_url(url: str, *, for_navigation: bool = True, relaxed: bool = False) -> None:
     """Raise Blocked unless the URL may be loaded. Rules:
     - only http(s)/ws(s) (plus data:/blob:/about: for sub-resources);
-    - if WM_ALLOWED_HOSTS is set, host (and port, when the entry names one) must match it;
+    - if the allowed-sites list is enforced (restrict_hosts), host (and port, when the entry names one) must match it;
     - hosts resolving to private/loopback/link-local/metadata addresses are refused unless listed explicitly;
     - the webmodel service's own port is never reachable from a session."""
     parts = urlsplit(url)
@@ -236,11 +284,16 @@ async def install_guard(context, *, block_writes: bool = False, on_block=None):
     """Intercept every request of a browser context: enforce check_url; optionally abort
     non-GET requests (used while exploring so clicks cannot change server data)."""
     decided: dict[tuple, str | None] = {}
-    public = settings().subresource_policy == "public"
+    seen_gen = policy_gen
 
     async def handler(route, request):
+        nonlocal seen_gen
         url = request.url
         try:
+            if seen_gen != policy_gen:      # the policy was changed in the admin console: decide again
+                decided.clear()
+                seen_gen = policy_gen
+            public = settings().subresource_policy == "public"
             parts = urlsplit(url)
             relaxed = False
             if public and request.method in ("GET", "HEAD", "OPTIONS"):

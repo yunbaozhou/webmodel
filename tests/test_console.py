@@ -154,6 +154,24 @@ def main():
         shot(page, "05-session-live")
         op.close_session(session_id=sid)
 
+        # ---- session history: what agents did in sessions that are gone
+        go(page, "sessions", ".tabs")
+        page.locator(".tabs button").nth(1).click()
+        page.wait_for_selector("[data-session-history] tbody tr", timeout=10000)
+        rows = page.locator("[data-session-history] tbody tr")
+        head = page.locator("[data-session-history] thead").inner_text()
+        check("C29 the Sessions page has a History tab listing finished sessions with their step counts",
+              "#/sessions/history" in page.url and rows.count() >= 5 and "發起人" in head
+              and "agent1" in page.locator("[data-session-history] tbody").inner_text(), rows.count())
+        shot(page, "18-session-history")
+        hid = next(x["id"] for x in admin.admin("search_sessions", limit=100)["items"] if x["steps"] >= 3 and not x["open"])
+        go(page, f"sessions/history/{hid}", ".rail .step")
+        page.locator(".viewer .shot-frame img").wait_for(timeout=10000)
+        check("C30 a finished session opens as a timeline with a screenshot per step",
+              page.locator(".rail .step").count() >= 3 and "會話歷史" in page.locator(".page").inner_text()
+              and page.locator("a[href='#/sessions/history']").count() == 1, page.locator(".rail").inner_text()[:160])
+        shot(page, "19-session-timeline")
+
         # ---- workflows: list, editor saves a draft without touching the published version, version compare
         go(page, "workflows", "tbody tr")
         shot(page, "06-workflows")
@@ -216,9 +234,31 @@ def main():
         check("C18 creating a user shows a working key once", key.startswith("wm_") and WebModel(SRV, key).list_workflows() is not None)
         shot(page, "12-users")
         page.locator(".modal .btn.primary").click()
-        go(page, "system", ".stat")
-        check("C19 system page shows the settings in effect", "WM_ALLOWED_HOSTS" in page.content() and DEMO.split("://")[1] in page.content())
+        go(page, "system", "[data-network-policy] textarea")
+        np = page.locator("[data-network-policy]")
+        check("C19 system page shows the settings in effect", "WM_APPROVAL_MODE" in page.content()
+              and DEMO.split("://")[1] in np.locator("textarea").input_value() and np.locator("input[type=radio]").nth(1).is_checked())
         shot(page, "13-system")
+        # allowed sites are changed here, not in a config file: saved, in force at once, kept after a reload, resettable
+        np.locator("input[type=radio]").first.check()
+        np.locator("textarea").fill(np.locator("textarea").input_value() + "\nhttps://ERP.example.com/login")
+        np.locator(".btn.primary").click()
+        page.wait_for_timeout(700)
+        pol = admin.admin("get_network_policy")
+        page.reload()
+        go(page, "system", "[data-network-policy] textarea")
+        np = page.locator("[data-network-policy]")
+        check("C27 allowed sites can be changed in the console and apply without a restart",
+              pol["source"] == "console" and pol["restrict"] is False and "erp.example.com" in pol["hosts"]
+              and np.locator("input[type=radio]").first.is_checked() and "erp.example.com" in np.locator("textarea").input_value()
+              and np.locator(".btn.primary").is_disabled(), pol)
+        shot(page, "13b-system-unrestricted")
+        page.once("dialog", lambda d: d.accept())
+        np.locator(".btn.sm").click()                     # 恢復為啟動配置
+        page.wait_for_timeout(700)
+        pol = admin.admin("get_network_policy")
+        check("C28 the console setting can be dropped to return to the startup configuration",
+              pol["source"] == "startup" and pol["restrict"] is True and np.locator("input[type=radio]").nth(1).is_checked(), pol)
         go(page, "data", ".panel")
         page.wait_for_timeout(400)
         page.get_by_role("button", name="預覽").first.click()
@@ -261,6 +301,11 @@ def main():
         # ---- roles
         p2 = ctx.new_page()
         sign_in(p2, os.environ["VIEW_KEY"])
+        go(p2, "sessions/history", ".panel")
+        p2.wait_for_timeout(600)
+        check("C31 another user's session history is not shown to someone who is not an admin",
+              p2.locator("[data-session-history] tbody tr").count() == 0 and "還沒有會話記錄" in p2.locator(".panel").inner_text(),
+              p2.locator(".panel").inner_text()[:160])
         nav = p2.locator(".nav").inner_text()
         go(p2, "approvals", ".panel")
         p2.wait_for_timeout(500)

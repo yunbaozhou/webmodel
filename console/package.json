@@ -1,7 +1,7 @@
 {
   "name": "webmodel-console",
   "private": true,
-  "version": "3.3.0",
+  "version": "3.5.0",
   "type": "module",
   "scripts": {
     "dev": "vite",

@@ -50,6 +50,8 @@ CREATE TABLE IF NOT EXISTS changes (
   id TEXT PRIMARY KEY, tenant TEXT, page_id TEXT, detected REAL, summary TEXT);
 CREATE TABLE IF NOT EXISTS sites (
   tenant TEXT, host TEXT, config TEXT, PRIMARY KEY (tenant, host));
+CREATE TABLE IF NOT EXISTS settings (
+  key TEXT PRIMARY KEY, value TEXT NOT NULL, updated REAL, updated_by TEXT);
 """
 
 ROLES = ("admin", "operator", "viewer")
@@ -315,16 +317,38 @@ class DB:
         return d
 
     def list_runs(self, tenant: str, limit: int = 50, status: str | None = None) -> list[dict]:
-        sql = "SELECT id,user,kind,ref,status,error,created,started,finished,trace FROM runs WHERE tenant=?"
+        sql = "SELECT id,user,kind,ref,status,error,created,started,finished,trace FROM runs WHERE tenant=? AND kind!='session'"
         args: tuple = (tenant,)
         if status:
             sql += " AND status=?"
             args += (status,)
         return [dict(r) for r in self.q(sql + " ORDER BY created DESC LIMIT ?", args + (limit,))]
 
+    def search_session_runs(self, tenant: str, user: str | None, q: str | None, limit: int = 50, offset: int = 0) -> dict:
+        """History of ad-hoc sessions (run records of kind 'session'); user=None lists every user's."""
+        where, args = "tenant=? AND kind='session'", [tenant]
+        if user:
+            where += " AND user=?"
+            args.append(user)
+        if q:
+            where += " AND (ref LIKE ? OR user LIKE ? OR id LIKE ?)"
+            args += [f"%{q}%"] * 3
+        total = self.q(f"SELECT COUNT(*) c FROM runs WHERE {where}", tuple(args))[0]["c"]
+        items = []
+        for r in self.q(f"SELECT id,user,ref,status,error,created,finished,params FROM runs WHERE {where} "
+                        "ORDER BY created DESC LIMIT ? OFFSET ?", tuple(args) + (limit, offset)):
+            d = dict(r)
+            try:
+                meta = json.loads(d.pop("params") or "{}")
+            except ValueError:
+                meta = {}
+            items.append({**d, "url": meta.get("url") or d["ref"], "steps": meta.get("steps", 0),
+                          "failed": meta.get("failed", 0), "session_id": meta.get("session_id")})
+        return {"total": total, "items": items}
+
     def search_runs(self, tenant: str, status: str | None = None, q: str | None = None, limit: int = 50,
                     offset: int = 0) -> dict:
-        where, args = "tenant=?", [tenant]
+        where, args = "tenant=? AND kind!='session'", [tenant]     # workflow runs; session history has its own list
         if status:
             where += " AND status=?"
             args.append(status)
@@ -337,7 +361,7 @@ class DB:
         return {"total": total, "items": [dict(r) for r in rows]}
 
     def run_stats(self, tenant: str, since: float) -> list[dict]:
-        return [dict(r) for r in self.q("SELECT status, created, started, finished FROM runs WHERE tenant=? AND created>=?",
+        return [dict(r) for r in self.q("SELECT status, created, started, finished FROM runs WHERE tenant=? AND kind!='session' AND created>=?",
                                         (tenant, since))]
 
     def count(self, table: str, tenant: str, where: str = "", args: tuple = ()) -> int:
@@ -506,6 +530,19 @@ class DB:
     def list_sites(self, tenant) -> list[dict]:
         return [{"host": r["host"], **json.loads(r["config"])} for r in self.q("SELECT * FROM sites WHERE tenant=?", (tenant,))]
 
+    # -------------------------------------------------------------- service-wide settings changed at runtime
+    def get_setting(self, key: str) -> dict | None:
+        r = self.q("SELECT * FROM settings WHERE key=?", (key,))
+        return {"value": json.loads(r[0]["value"]), "updated": r[0]["updated"], "updated_by": r[0]["updated_by"]} if r else None
+
+    def put_setting(self, key: str, value, by: str) -> None:
+        self.x("INSERT INTO settings(key,value,updated,updated_by) VALUES(?,?,?,?) ON CONFLICT(key) DO UPDATE SET "
+               "value=excluded.value, updated=excluded.updated, updated_by=excluded.updated_by",
+               (key, json.dumps(value, ensure_ascii=False), time.time(), by))
+
+    def delete_setting(self, key: str) -> bool:
+        return self.x("DELETE FROM settings WHERE key=?", (key,)) > 0
+
     # -------------------------------------------------------------- retention
     def purge(self, older_than_s: float, audit_older_than_s: float | None = None) -> dict[str, int]:
         """Run records and approvals follow WM_RETENTION_DAYS; the audit log has its own, longer period."""
@@ -520,6 +557,8 @@ class DB:
     def reconcile_interrupted(self) -> dict[str, int]:
         """After a restart no browser session exists: close what was in flight so nothing stays 'running' forever."""
         now = time.time()
+        self.x("UPDATE runs SET status='closed', error='the service restarted while this session was open', finished=? "
+               "WHERE kind='session' AND status='running'", (now,))
         return {
             "runs": self.x("UPDATE runs SET status='failed', error='interrupted: the service restarted while this run "
                            "was in progress', finished=? WHERE status IN ('queued','running','needs_approval','needs_human')",
