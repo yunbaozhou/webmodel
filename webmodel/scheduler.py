@@ -18,7 +18,7 @@ except ImportError:  # pragma: no cover
 _tz_warned: set = set()
 
 
-def _tz():
+def schedule_tz():
     """WM_TZ as a time zone, or None for the machine's local time. Windows has no time zone database of its own:
     there the `tzdata` package provides it (a dependency on Windows). An unknown name falls back to local time."""
     name = os.environ.get("WM_TZ")
@@ -65,7 +65,7 @@ def parse_cron(expr: str):
 
 def next_run(expr: str, after: float | None = None) -> float:
     m, h, dom, mon, dow, dom_any, dow_any = parse_cron(expr)
-    tz = _tz()
+    tz = schedule_tz()
     t = dt.datetime.fromtimestamp(after or time.time(), tz).replace(second=0, microsecond=0) + dt.timedelta(minutes=1)
     for _ in range(366 * 24 * 60):
         cron_dow = (t.weekday() + 1) % 7  # cron: 0 = Sunday

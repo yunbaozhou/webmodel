@@ -1,5 +1,57 @@
 # 變更記錄
 
+> 3.5 及更早的條目裡提到的文件名是當時的名字；4.0 改了倉庫佈局，對照表見 4.0.0 一節。
+
+## 4.0.0（2026-12-11）
+
+倉庫整理成標準佈局，代碼按職責拆成模塊。**功能和接口不變**，數據庫無需遷移；但文件位置變了，所以升了主版本號。
+
+**文件位置變了（使用者要知道的）**
+
+| 以前 | 現在 |
+| --- | --- |
+| `安裝並啟動.command`、`停止.command`、`運行測試.command`、`試用演示.command` | `scripts/macos/install-and-start.command`、`stop.command`、`run-tests.command`、`demo.command` |
+| `windows\*.bat` | `scripts\windows\*.bat` |
+| （沒有） | `scripts/macos/update.command`、`scripts\windows\update.bat`：從 GitHub 拉取新版本並重啟 |
+| `config.env`（在 git 裡） | `config.env.example`（在 git 裡）；首次啟動時複製成 `config.env`（不進 git，更新不會覆蓋） |
+| `OPERATIONS.md`、`PRODUCTION_CHECKLIST.md` | `docs/operations.md`、`docs/production-checklist.md` |
+| `AGENTS.md`（agent 接入指南） | `docs/agent-integration.md` |
+| `docs/HANDOFF.md` | `AGENTS.md`（給在這個倉庫裡工作的 AI 助手和人） |
+| `docs/` 下的中文文件名 | `install-macos.md`、`install-windows.md`、`install-server.md`、`admin-console.md` |
+| `真實網站測試.command` | `tests/realworld/start-bridge.command` |
+
+**代碼結構**
+- `webmodel/engine.py`（近 2000 行的一個類）拆成 `webmodel/engine/` 包：`core`、`sessions`、`actions`、`approvals`、`data`、
+  `pages`、`workflows`、`runs`、`history`、`admin`。方法的源碼原樣搬移，沒有改邏輯。
+- `security.py` → `security/`（`identity`、`network`、`vault`、`risk`、`files`、`ratelimit`）；`db.py` → `db/`（按表分文件）；
+  `tools.py` → `tools/`（`agent`、`admin`、`registry`、`types`、`context`）。原來的導入方式（`from webmodel.engine import Engine`、
+  `from . import security as S`）照常可用。
+- 管理台的 `Admin.tsx` 拆成每個頁面一個文件。
+- macOS 的啟動腳本不再自己實現一遍啟動流程，和 Windows 一樣調用 `webmodel/local.py`。
+- 版本號只寫在 `webmodel/version.py`。
+- 模塊之間不再使用對方的私有名字（`security.is_ip`、`host_listed`、`reset_principal`，`scheduler.schedule_tz`）。
+
+**修復**
+- 包配置只包含頂層包：用 Docker 或 `pip install .` 正式安裝會缺少子包。現在用自動發現，CI 構建 wheel 並檢查。
+  （拆包之前只有一個頂層包，所以這個問題是這次拆包才會出現的，沒有發布過有問題的版本。）
+- macOS 啟動腳本裡寫死的 `WM_TZ="Asia/Jakarta"` 去掉了：默認用本機時區。
+- macOS 上演示站改為只監聽本機（之前 `http.server` 沒有指定地址，局域網裡能訪問到）。
+- macOS 上停止服務前先核對進程號確實是 webmodel 的進程（之前直接按 pid 文件結束進程）。
+
+**移除**
+- 舊版管理台 `webmodel/admin.html` 和 `/admin/classic`（早已不再維護，也不支持 3.2 之後的功能）。
+- `requirements.txt`（依賴只在 `pyproject.toml` 裡維護）。
+
+**新增**
+- `ruff` 代碼檢查並進 CI；`tests/check_wheel.py`；CI 在 macOS 上實際執行安裝腳本（之前只有 Windows）。
+- `CONTRIBUTING.md`、`SECURITY.md`、`.editorconfig`、Pull Request 模板。
+
+**沒有做的**（如實）：`_act_locked`（近 300 行的單個函數）沒有拆；`engine/` 各文件仍共享同一個對象上的狀態；
+倉庫還沒有 LICENSE（選哪種許可證要由負責人決定）。
+
+**驗證情況**：Linux 上 38 項單元 + 136 項集成 + 31 項管理台 + 13 項本機安裝測試通過，斷言沒有為了重構而修改
+（只有兩處測試改了它們引用的內部名字）；macOS 和 Windows 見 CI。
+
 ## 3.5.0（2026-12-11）
 
 會話歷史：agent 臨時做的操作（沒存成工作流的），會話結束後它的主人還能回看。數據庫無需遷移。

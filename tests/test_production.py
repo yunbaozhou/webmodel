@@ -70,7 +70,7 @@ def test_auth():
 def test_guard():
     for url, label in (("http://169.254.169.254/latest/meta-data", "cloud metadata"), ("http://example.com/", "host not allowlisted"),
                        ("file:///etc/passwd", "file scheme")):
-        ok, msg = raises(lambda: op.open_session(url=url), contains="")
+        ok, msg = raises(lambda url=url: op.open_session(url=url), contains="")
         check(f"B open_session blocked: {label}", ok and ("403" in msg or "400" in msg), msg)
     s = op.open_session(url=DEMO + "/shop/login.html")
     r = op.act(session_id=s["session_id"], steps=[{"action": "goto", "value": "http://10.1.2.3/admin"}])
@@ -260,7 +260,7 @@ def test_heal_and_relogin():
                                       {"action": "click", "target": "筛选"},
                                       {"action": "extract_table", "target": "订单", "as": "orders"}])
     check("L0 filter on dashboard", r["ok"], r["steps"])
-    w = op.save_workflow(name="orders", session_id=sid, params={"keyword": "显示器"})
+    op.save_workflow(name="orders", session_id=sid, params={"keyword": "显示器"})
     op.close_session(session_id=sid)
     admin.admin("publish_workflow", name="login")
     admin.admin("publish_workflow", name="orders")

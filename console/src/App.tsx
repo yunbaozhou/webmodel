@@ -12,7 +12,12 @@ import { Runs } from "./pages/Runs";
 import { Sessions } from "./pages/Sessions";
 import { Workflows } from "./pages/Workflows";
 import { PagesView } from "./pages/Pages";
-import { Schedules, Secrets, Audit, UsersView, SystemView, DataView } from "./pages/Admin";
+import { Audit } from "./pages/Audit";
+import { DataView } from "./pages/Datasets";
+import { Schedules } from "./pages/Schedules";
+import { Secrets } from "./pages/Secrets";
+import { SystemView } from "./pages/System";
+import { UsersView } from "./pages/Users";
 
 export type Me = { user: string; user_id: string; tenant: string; role: "admin" | "operator" | "viewer" };
 

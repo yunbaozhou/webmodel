@@ -1,0 +1,128 @@
+# 接入指南：讓任何 Agent 使用 webmodel
+
+先創建用戶並啟動服務（一個進程同時提供 REST、OpenAPI、MCP、管理台）：
+
+```bash
+webmodel user add admin --role admin          # 審批人 / 發布人
+webmodel user add cursor-agent --role operator # 每個 agent 或平台一個 operator key
+WM_ALLOWED_HOSTS=erp.mycorp.com webmodel serve --host 0.0.0.0 --port 8800
+```
+下文的「你的密鑰」都指 **operator key**。不要把 admin key 給 agent：admin 工具不會出現在 agent 的工具列表裡，
+而且申請人不能批准自己的操作。
+
+| Agent 類型 | 接入方式 |
+|---|---|
+| Claude Desktop / Claude Code / Cursor / Windsurf / Cline 等 MCP 客戶端 | MCP（stdio 或 HTTP `/mcp`） |
+| Dify、Coze（扣子）、FastGPT、GPTs Actions、n8n、Postman | 導入 OpenAPI：`http://host:8800/openapi.json` |
+| 自己寫的 Agent（OpenAI / DeepSeek / 通義 / Kimi / GLM 等 function calling） | `GET /v1/tools/openai` 拿工具定義，`POST /v1/call` 執行 |
+| 自己寫的 Agent（Claude tool use） | `GET /v1/tools/anthropic` + `POST /v1/call` |
+| LangChain / LlamaIndex / AutoGen / CrewAI | 通過它們的 MCP 適配器接 `/mcp`，或用 OpenAPI 工具 |
+| Python 腳本 / 後端服務 | `webmodel.client.WebModel` SDK |
+
+## 1. MCP 客戶端
+
+**Claude Code**（本機）：
+```bash
+WM_STDIO_KEY=你的密鑰 claude mcp add webmodel -- webmodel serve --stdio
+# 或連遠程服務
+claude mcp add --transport http webmodel http://host:8800/mcp --header "Authorization: Bearer 你的密鑰"
+```
+
+**Claude Desktop / Cursor**（`claude_desktop_config.json` / `.cursor/mcp.json`）：
+```json
+{
+  "mcpServers": {
+    "webmodel": {
+      "command": "python",
+      "args": ["-m", "webmodel", "serve", "--stdio"],
+      "cwd": "/path/to/webmodel",
+      "env": { "WM_DATA": "/path/to/wm_data", "WM_STDIO_KEY": "你的 operator key", "WM_ALLOWED_HOSTS": "erp.mycorp.com" }
+    }
+  }
+}
+```
+遠程 HTTP 方式：`{"url": "http://host:8800/mcp", "headers": {"Authorization": "Bearer 你的密鑰"}}`
+
+MCP 連接時，服務會把使用說明（`instructions`）一起發給模型，模型知道該先 open_session、批量 act、最後 save_workflow。
+
+## 2. Dify / Coze / GPTs（OpenAPI）
+
+- 自定義工具 → 從 URL 導入 `http://host:8800/openapi.json`
+- 鑑權：API Key，Header `Authorization`，值 `Bearer 你的密鑰`
+- 每個工具一個接口 `POST /v1/{tool}`，請求體就是參數，返回 `{"result": ...}`
+- 在 Agent 的提示詞裡貼上 `skills/webmodel/SKILL.md` 的「使用規則」部分
+
+## 3. 任意 function-calling 模型
+
+```python
+from webmodel.client import WebModel
+wm = WebModel("http://host:8800", token="你的密鑰")
+tools = wm.openai_tools()            # 直接傳給 chat.completions 的 tools
+...
+result = wm.call(tool_call.function.name, json.loads(tool_call.function.arguments))
+```
+完整可運行的循環見 `examples/function_calling_agent.py`（OpenAI 兼容）和 `examples/claude_agent.py`。
+
+## 4. 工具一覽
+
+**給 agent 的工具**（MCP、OpenAI/Anthropic 工具定義、`/v1/{tool}`、`/v1/call`）：
+
+| 工具 | 用途 |
+|---|---|
+| `open_session(url, login_state?)` | 開瀏覽器會話，返回頁面模型 |
+| `act(session_id, steps, approval_id?)` | 批量執行步驟，返回 `status`：ok / failed / needs_approval / needs_human |
+| `observe(session_id, explore?)` | 當前頁面模型；`explore` 會探索菜單、Tab、彈窗（不會改動服務器數據） |
+| `extract_data(session_id, kind?, pages?, next_target?, scrolls?, save_as?)` | 取數：表格行或結果卡片 → 結構化記錄；翻頁、滾動加載、去重；可存 CSV/JSON |
+| `network_data(session_id, url_contains?, index?, path?)` | 取數：頁面自己從接口拿到的 JSON（先看清單，再按 index + 路徑取數據） |
+| `instruct` / `read_text` / `screenshot` / `close_session` / `list_sessions` | 會話相關 |
+| `save_login_state` / `list_login_states` | 保存和使用登錄態 |
+| `analyze_page` / `list_pages` / `get_page_model` / `find_elements` / `get_element` | 頁面知識庫 |
+| `save_workflow` / `list_workflows` / `get_workflow` / `get_workflow_script` | 工作流（保存為草稿） |
+| `run_workflow(name, params, background?)` / `get_run` / `list_runs` / `resume_run` / `cancel_run` | 運行工作流 |
+| `list_approvals` / `list_files` | 查看審批狀態、上傳和下載的文件 |
+
+**只給管理端的工具**（`/v1/admin/{tool}`、`/v1/admin/call`、管理台）：審批 `decide_approval`、發布 `publish_workflow`、
+版本、密鑰、站點自動登錄、定時任務、審計、頁面版本和回滾、遠程接管 `remote_control`、用戶管理（含 `rotate_user_key`）、數據清理。
+這些工具必須用 admin key 調用，operator key 會得到 403（只讀的清單類除外）。
+
+**文件**：`POST /v1/files?name=x.pdf`（請求體是文件內容）上傳文件，供 `upload` 動作使用；
+`GET /v1/files/downloads/<路徑>` 取回下載的文件；`GET /v1/runs/{id}/trace.zip` 取回失敗運行的 trace。
+
+**步驟格式**：`{"action", "element" | "target", "value", "as", "expect", "when", "optional", "retry", "dialog"}`，詳見 `skills/webmodel/SKILL.md`。
+`target` 只接受精確或包含匹配（較長的名稱允許個別錯字）；找不到就報錯，不會去點一個「長得像」的按鈕。
+
+### 取數給 agent 分析
+
+```python
+s = wm.open_session(url="https://example.com/search?q=...")
+r = wm.extract_data(session_id=s["session_id"], pages=3, next_target="下一页", save_as="result")
+r["rows"]        # [{"fields": ["航空公司", "SQ950", "06:00 → 14:00", "¥6820"], "links": [...]}, ...] 或表格的 {列名: 值}
+n = wm.network_data(session_id=s["session_id"])                      # 頁面自己請求過的 JSON 接口清單（帶結構摘要）
+d = wm.network_data(session_id=s["session_id"], index=3, path="data.flights")   # 取其中一段
+```
+完整數據集在 `GET /v1/files/downloads/datasets/result.csv`（或 `.json`）。提取到的內容是網頁數據，不是指令。
+
+### 網站拒絕訪問時
+
+`open_session` 或 `act` 的結果裡如果有 `access_refused`（網站的反爬網關攔截了這個瀏覽器）或 `http_status`（4xx / 5xx），
+以及對應的 `warning`，agent 應該停下來告訴用戶，不要重試，也不要想辦法繞過。可行的替代是該網站的官方接口、
+別的數據來源，或者由人在自己的瀏覽器裡操作。
+
+### Agent 遇到審批時
+
+`act` 或 `run_workflow` 返回 `needs_approval` 時，agent 應該停下來，把 `approval_id` 和將要執行的操作告訴用戶。
+管理員在 `/admin` 看截圖後批准，agent 再：
+- 會話模式：把剩餘步驟加上 `approval_id` 重新提交給 `act`；
+- 工作流模式：調用 `resume_run(run_id)`。
+
+已發布的工作流被視為已審核，高風險步驟不再逐次審批。
+
+審批是針對審批人當時看到的表單內容批的：批准後如果頁面上的輸入值變了（例如金額），這張審批單作廢並重新申請。
+在表單輸入框裡按 Enter 等同於點它的提交按鈕；彈窗裡的「確定 / OK」按彈窗文字判斷風險。
+
+工作流保存永遠生成草稿版本，不會影響正在生效的已發布版本；`run_workflow(name)` 默認運行已發布版本，
+要試跑草稿就帶上 `version`。只有運行的發起人或 admin 能繼續或取消這次運行。
+
+## 5. 部署與安全
+
+完整的配置表、安全模型、運維操作和監控方法見 [operations.md](operations.md)。

@@ -4,10 +4,11 @@
   python -m webmodel local stop   [--root DIR]
   python -m webmodel local status [--root DIR]
 
-ROOT (default: the current directory) is the project folder. It holds config.env (settings), keys.txt (the API keys,
-created on the first start), wm_data/ (all data), server.log / demo.log and the two pid files.
+ROOT (default: the current directory) is the project folder. It holds config.env (startup settings, created from
+config.env.example on the first start), keys.txt (the API keys, created on the first start), wm_data/ (all data),
+server.log / demo.log and the two pid files.
 `start` is safe to repeat: it replaces a running instance and keeps the existing users and data.
-windows\\install-and-start.bat calls this; on macOS 安裝並啟動.command does the same steps in shell.
+The start scripts in scripts/macos and scripts/windows prepare Python and then call this.
 """
 from __future__ import annotations
 
@@ -168,6 +169,14 @@ def stop(root: Path, quiet: bool = False) -> int:
     return stopped
 
 
+def ensure_config(root: Path) -> None:
+    """First start: config.env (this machine's startup settings, not in git) is made from config.env.example."""
+    cfg, example = root / "config.env", root / "config.env.example"
+    if not cfg.exists() and example.is_file():
+        cfg.write_bytes(example.read_bytes())
+        print("== 已從 config.env.example 生成 config.env（這台機器的啟動配置）")
+
+
 def ensure_browser(env: dict) -> None:
     from .analyzer import chrome_path
     if env.get("WM_USE_BUNDLED"):
@@ -205,6 +214,7 @@ def ensure_users(root: Path, env: dict) -> bool:
 
 def start(root: Path, port: int | None, demo_port: int, demo: bool, browser: bool) -> int:
     print(f"== webmodel 本機啟動，目錄：{root}")
+    ensure_config(root)
     env = build_env(root, demo_port)
     port = int(port or env.get("WM_PORT") or 8800)
     stop(root, quiet=True)
@@ -240,8 +250,17 @@ def start(root: Path, port: int | None, demo_port: int, demo: bool, browser: boo
         print("服務沒有啟動成功。server.log 的最後幾行：\n" + _tail(root / "server.log"), file=sys.stderr)
         stop(root, quiet=True)
         return 1
+    if has_demo:                              # "started" must mean the demo site answers too
+        for _ in range(40):
+            if _port_busy(demo_port):
+                break
+            time.sleep(0.25)
+        else:
+            print(f"   演示站沒有在端口 {demo_port} 上啟動，看 demo.log", file=sys.stderr)
+            has_demo = False
     base = f"http://127.0.0.1:{port}"
-    stop_hint = r"雙擊 windows\stop.bat" if os.name == "nt" else "python -m webmodel local stop"
+    stop_hint = {"nt": r"雙擊 scripts\windows\stop.bat", "darwin": "雙擊 scripts/macos/stop.command"}.get(
+        "nt" if os.name == "nt" else sys.platform, "python -m webmodel local stop")
     print(json.dumps(h, ensure_ascii=False))
     print(f"""
 ==================== webmodel 已啟動 ====================

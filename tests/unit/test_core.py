@@ -52,7 +52,8 @@ def test_check_url_blocks_internal_and_schemes():
 
 
 def test_allowlist(monkeypatch):
-    from webmodel import config, security as S
+    from webmodel import config
+    from webmodel import security as S
     monkeypatch.setenv("WM_ALLOWED_HOSTS", "erp.corp.com,127.0.0.1,*.oa.corp.com")
     config.reset_settings()
     S.check_url("http://127.0.0.1:8765/a")          # explicitly allowed internal host
@@ -219,7 +220,8 @@ def test_page_id_keeps_routing_query_only():
 
 
 def test_allowlist_ports_and_own_port(monkeypatch):
-    from webmodel import config, security as S
+    from webmodel import config
+    from webmodel import security as S
     monkeypatch.setenv("WM_ALLOWED_HOSTS", "127.0.0.1:8765,erp.corp.com,*.oa.corp.com:8443")
     monkeypatch.setenv("WM_PORT", "8800")
     config.reset_settings()
@@ -238,11 +240,12 @@ def test_allowlist_ports_and_own_port(monkeypatch):
 
 
 def test_public_subresource_policy(monkeypatch):
-    from webmodel import config, security as S
+    from webmodel import config
+    from webmodel import security as S
     monkeypatch.setenv("WM_ALLOWED_HOSTS", "shop.example.com")
     config.reset_settings()
-    S._dns_cache["cdn.example.net"] = (9e12, ["93.184.216.34"])
-    S._dns_cache["intranet.example.net"] = (9e12, ["10.0.0.8"])
+    S.network._dns_cache["cdn.example.net"] = (9e12, ["93.184.216.34"])
+    S.network._dns_cache["intranet.example.net"] = (9e12, ["10.0.0.8"])
     with pytest.raises(S.Blocked):
         S.check_url("https://cdn.example.net/app.js", for_navigation=False)              # strict: allowlist only
     S.check_url("https://cdn.example.net/app.js", for_navigation=False, relaxed=True)     # public: read-only asset ok
@@ -251,7 +254,8 @@ def test_public_subresource_policy(monkeypatch):
 
 
 def test_egress_proxy_decisions(monkeypatch):
-    from webmodel import config, security as S
+    from webmodel import config
+    from webmodel import security as S
     from webmodel.egress import EgressProxy
     monkeypatch.setenv("WM_ALLOWED_HOSTS", "127.0.0.1:8765")
     config.reset_settings()
@@ -263,8 +267,8 @@ def test_egress_proxy_decisions(monkeypatch):
     # public policy: a public host passes and the connection is pinned to the checked address; internal still refused
     monkeypatch.setenv("WM_SUBRESOURCE_POLICY", "public")
     config.reset_settings()
-    S._dns_cache["cdn.example.net"] = (9e12, ["93.184.216.34"])
-    S._dns_cache["rebind.example.net"] = (9e12, ["93.184.216.34", "10.0.0.8"])
+    S.network._dns_cache["cdn.example.net"] = (9e12, ["93.184.216.34"])
+    S.network._dns_cache["rebind.example.net"] = (9e12, ["93.184.216.34", "10.0.0.8"])
     assert asyncio.run(px.decide("cdn.example.net", 443)) == "93.184.216.34"
     with pytest.raises(S.Blocked):
         asyncio.run(px.decide("rebind.example.net", 443))
@@ -291,6 +295,7 @@ def test_workflow_published_pointer_and_recreate():
 
 def test_migration_of_a_3_0_database():
     import sqlite3
+
     from webmodel.db import DB
     path = os.path.join(tempfile.mkdtemp(), "old.db")
     c = sqlite3.connect(path)
@@ -332,9 +337,10 @@ def test_reconcile_and_retention():
 
 
 def test_scheduler_misfire_and_overlap():
+    import time as _t
+
     from webmodel.engine import Engine
     from webmodel.scheduler import Scheduler, parse_cron
-    import time as _t
     e = Engine()
     sch = Scheduler(e)
     fired = []
@@ -363,6 +369,7 @@ def test_egress_proxy_end_to_end(monkeypatch):
     """Plain HTTP, CONNECT tunnels, refusals and chaining through an upstream proxy, over real sockets."""
     import http.server
     import threading
+
     from webmodel import config
     from webmodel.egress import EgressProxy
 
@@ -423,10 +430,11 @@ def test_egress_proxy_end_to_end(monkeypatch):
 
 def test_backup_is_consistent_and_leaves_the_vault_key_out(tmp_path):
     import tarfile
+
     from webmodel.cli import backup
+    from webmodel.config import settings
     from webmodel.db import DB
     from webmodel.security import Vault
-    from webmodel.config import settings
     data = settings().data
     db = DB(data / "webmodel.db")
     Vault(db).put("t", "pw", "abc", "me")                 # creates secret.key in the data directory
@@ -474,6 +482,7 @@ def test_browser_candidates_per_platform():
 
 def test_private_file_and_vault_key(tmp_path):
     import stat
+
     from webmodel import security as S
     f = tmp_path / "k.txt"
     f.write_text("x")
@@ -488,9 +497,9 @@ def test_private_file_and_vault_key(tmp_path):
 def test_unknown_time_zone_falls_back_to_local_time(monkeypatch):
     from webmodel import scheduler
     monkeypatch.setenv("WM_TZ", "Asia/Jakarta")
-    assert scheduler._tz() is not None        # needs the tzdata package on Windows: this is what the dependency is for
+    assert scheduler.schedule_tz() is not None        # needs the tzdata package on Windows: this is what the dependency is for
     monkeypatch.setenv("WM_TZ", "Not/AZone")
-    assert scheduler._tz() is None
+    assert scheduler.schedule_tz() is None
     now = dt.datetime(2026, 12, 11, 9, 0).timestamp()
     assert scheduler.next_run("0 9 * * *", now) > now
 
@@ -539,9 +548,9 @@ def test_unrestricted_allows_public_sites_and_only_listed_internal_ones():
 
 def test_restricted_allows_only_listed_sites_and_changes_apply_at_once():
     from webmodel import security as S
-    gen = S.policy_gen
+    gen = S.network.policy_gen
     S.apply_network_policy(True, ["erp.corp.com"], "strict")
-    assert S.policy_gen == gen + 1
+    assert S.network.policy_gen == gen + 1
     S.check_host("erp.corp.com", 443, ips=PUBLIC_IP)
     with pytest.raises(S.Blocked, match="not in WM_ALLOWED_HOSTS"):
         S.check_host("example.com", 443, ips=PUBLIC_IP)
@@ -567,7 +576,8 @@ def test_normalize_hosts():
 
 
 def test_network_policy_is_stored_audited_and_survives_a_restart(monkeypatch):
-    from webmodel import config, security as S
+    from webmodel import config
+    from webmodel import security as S
     from webmodel.engine import Engine
     monkeypatch.setenv("WM_ALLOWED_HOSTS", "127.0.0.1:8765")
     config.reset_settings()
@@ -608,6 +618,7 @@ def test_network_policy_is_stored_audited_and_survives_a_restart(monkeypatch):
 # ---------------------------------------------------------------- history of ad-hoc sessions
 def test_session_history_records_are_kept_apart_from_workflow_runs():
     import time
+
     from webmodel import config
     from webmodel.db import DB
     assert config.settings().step_shots == "all"          # sessions get a picture per step unless turned off

@@ -203,5 +203,6 @@ def generate_multi(get_kb, wf: dict[str, Any]) -> str:
                           url=wf["start_url"], url_q=json.dumps(wf["start_url"]), fname=f"{wf['name']}.py",
                           params=json.dumps(params, ensure_ascii=False, indent=4))
     head = head.replace('PARAMS = ', '# override with: python script.py key=value ...\nPARAMS = ')
-    footer = _FOOTER.replace('    print(main())', '    import sys\n    for kv in sys.argv[1:]:\n        k, _, v = kv.partition("=")\n        PARAMS[k] = v\n    print(main())')
+    footer = _FOOTER.replace('    print(main())', '    import sys\n    for kv in sys.argv[1:]:\n'
+                             '        k, _, v = kv.partition("=")\n        PARAMS[k] = v\n    print(main())')
     return head + "\n".join(body) + "\n" + footer

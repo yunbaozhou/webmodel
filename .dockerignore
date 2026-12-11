@@ -1,0 +1,24 @@
+# Only pyproject.toml, README.md and webmodel/ are copied into the image; keep everything else out of the build context.
+.git
+.github
+.venv
+**/__pycache__
+*.egg-info
+.pytest_cache
+.ruff_cache
+build
+dist
+console
+demo
+docs
+examples
+scripts
+skills
+tests
+deploy
+wm_data
+keys.txt
+config.env
+.env
+*.log
+.*.pid

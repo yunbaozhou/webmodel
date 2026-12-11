@@ -5,10 +5,9 @@ ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 \
     WM_DATA=/data WM_HOST=0.0.0.0 WM_PORT=8800 WM_USE_BUNDLED=1
 
 WORKDIR /app
-COPY requirements.txt pyproject.toml README.md ./
+COPY pyproject.toml README.md ./
 COPY webmodel ./webmodel
-RUN pip install --no-cache-dir -r requirements.txt \
- && pip install --no-cache-dir . \
+RUN pip install --no-cache-dir . \
  && playwright install --with-deps chromium \
  && useradd -m -u 10001 wm && mkdir -p /data && chown -R wm /data /ms-playwright
 

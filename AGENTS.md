@@ -1,128 +1,92 @@
-# 接入指南：讓任何 Agent 使用 webmodel
+# AGENTS.md：在這個倉庫裡工作之前先讀
 
-先創建用戶並啟動服務（一個進程同時提供 REST、OpenAPI、MCP、管理台）：
+給接手這個項目的 AI 助手（和人）。最後更新：2026-12-11，版本 4.0.0。回答項目負責人時用繁體中文。
 
-```bash
-webmodel user add admin --role admin          # 審批人 / 發布人
-webmodel user add cursor-agent --role operator # 每個 agent 或平台一個 operator key
-WM_ALLOWED_HOSTS=erp.mycorp.com webmodel serve --host 0.0.0.0 --port 8800
-```
-下文的「你的密鑰」都指 **operator key**。不要把 admin key 給 agent：admin 工具不會出現在 agent 的工具列表裡，
-而且申請人不能批准自己的操作。
+webmodel 是給 AI agent 用的網頁自動化服務：把頁面變成結構化「頁面模型」，agent 讀模型、批量下步驟，系統用 Playwright
+確定性執行；做成的流程存成工作流，經人審批發布後可以定時無人值守運行。功能介紹見 README.md，怎麼開發見 CONTRIBUTING.md。
 
-| Agent 類型 | 接入方式 |
-|---|---|
-| Claude Desktop / Claude Code / Cursor / Windsurf / Cline 等 MCP 客戶端 | MCP（stdio 或 HTTP `/mcp`） |
-| Dify、Coze（扣子）、FastGPT、GPTs Actions、n8n、Postman | 導入 OpenAPI：`http://host:8800/openapi.json` |
-| 自己寫的 Agent（OpenAI / DeepSeek / 通義 / Kimi / GLM 等 function calling） | `GET /v1/tools/openai` 拿工具定義，`POST /v1/call` 執行 |
-| 自己寫的 Agent（Claude tool use） | `GET /v1/tools/anthropic` + `POST /v1/call` |
-| LangChain / LlamaIndex / AutoGen / CrewAI | 通過它們的 MCP 適配器接 `/mcp`，或用 OpenAPI 工具 |
-| Python 腳本 / 後端服務 | `webmodel.client.WebModel` SDK |
+## 負責人已經定下來的決定
 
-## 1. MCP 客戶端
+1. **部署形態：給團隊在服務器上共用。** 負責人的 Mac 是開發和試用環境。
+2. **管理台風格：Linear / Vercel 式極簡深色科技風**（可切換淺色）。
+3. 目標是可以直接投產；要用真實的第三方網站驗證。
+4. 要有「從指定網站取數據、agent 拿到數據做分析」的能力（`extract_data`、`network_data`）。
+5. **要能裝在 macOS、Windows、Linux 上。** 新功能不能只在一個系統上能用：路徑用 `pathlib`、文件讀寫寫明 `encoding`、
+   不直接調 `chmod`（用 `security.private_file`）、不寫只有 bash 能跑的入口。
+6. 代碼在 GitHub 的 `yunbaozhou/webmodel`（公開）。Conventional Commits；每個功能一個分支加一個 Pull Request，
+   CI 在三個系統上通過後由負責人合併（或由他明確說「合併」）。
+7. **能在管理台配的就不要寫死在配置文件裡，改完不能要求重啟**（例：允許訪問的網站）。
+8. **這是生產代碼庫，按標準倉庫的樣子維護**：倉庫裡不放歸檔、備份、更新包和一次性腳本；代碼按職責分模塊，
+   不出現循環依賴；`ruff check .` 必須乾淨；同一件事只實現一次（例：三個系統的啟動腳本都調用 `webmodel/local.py`）。
+9. 普通用戶要能在管理台回看自己的 agent 做過什麼（會話歷史）。
 
-**Claude Code**（本機）：
-```bash
-WM_STDIO_KEY=你的密鑰 claude mcp add webmodel -- webmodel serve --stdio
-# 或連遠程服務
-claude mcp add --transport http webmodel http://host:8800/mcp --header "Authorization: Bearer 你的密鑰"
-```
+## 不能做的事
 
-**Claude Desktop / Cursor**（`claude_desktop_config.json` / `.cursor/mcp.json`）：
-```json
-{
-  "mcpServers": {
-    "webmodel": {
-      "command": "python",
-      "args": ["-m", "webmodel", "serve", "--stdio"],
-      "cwd": "/path/to/webmodel",
-      "env": { "WM_DATA": "/path/to/wm_data", "WM_STDIO_KEY": "你的 operator key", "WM_ALLOWED_HOSTS": "erp.mycorp.com" }
-    }
-  }
-}
-```
-遠程 HTTP 方式：`{"url": "http://host:8800/mcp", "headers": {"Authorization": "Bearer 你的密鑰"}}`
+- 不讀取、不打印、不代填任何密鑰：`keys.txt`、`wm_data/secret.key`、`tests/realworld/.run/keys.env`，以及負責人在聊天裡
+  貼出的 token。需要登錄或輸入密碼的地方讓負責人自己來。
+- 不繞過網站的反自動化保護（驗證碼、反爬網關）：只報告。攜程和 Trip.com 就是這種情況（HTTP 432）。
+- 真實網站測試只查詢和取數；預訂類流程不提交訂單、不支付、不填真實個人信息。
+- 不用管理員 key 替 agent 批准它自己的操作。
 
-MCP 連接時，服務會把使用說明（`instructions`）一起發給模型，模型知道該先 open_session、批量 act、最後 save_workflow。
+## 代碼結構（細節見 README「目錄」）
 
-## 2. Dify / Coze / GPTs（OpenAPI）
+入口（`server.py`、`cli.py`）→ `tools/`（工具註冊表）→ `engine/`（引擎，按職責分文件）→ 領域模塊
+（`executor.py`、`analyzer.py`、`planner.py`、`db/`、`security/`、`egress.py`）→ `config.py`、`obs.py`。
+依賴只朝這個方向走。管理台源碼在 `console/`，構建產物在 `webmodel/console/`（要提交；CI 校驗兩者一致）。
+界面文字以繁體中文為鍵，`console/src/en.json` 是英文，`zh-hans.json` 由 `console/scripts/i18n.py` 生成。
 
-- 自定義工具 → 從 URL 導入 `http://host:8800/openapi.json`
-- 鑑權：API Key，Header `Authorization`，值 `Bearer 你的密鑰`
-- 每個工具一個接口 `POST /v1/{tool}`，請求體就是參數，返回 `{"result": ...}`
-- 在 Agent 的提示詞裡貼上 `skills/webmodel/SKILL.md` 的「使用規則」部分
+還沒拆乾淨的地方（下一步重構的候選，動之前先想好回歸測試）：
+- `engine/actions.py` 的 `_act_locked` 一個函數近 300 行，是整個系統最核心也最長的一段。
+- `engine/` 用 mixin 把一個大類分到多個文件：文件有邊界了，但各部分仍共享 `self` 上的狀態，還不是彼此獨立的服務。
+- `executor.py` 裡在頁面中執行的 JavaScript 以字符串內嵌；`tests/test_production.py` 是腳本式的檢查清單而不是 pytest。
 
-## 3. 任意 function-calling 模型
+## 開發流程
 
-```python
-from webmodel.client import WebModel
-wm = WebModel("http://host:8800", token="你的密鑰")
-tools = wm.openai_tools()            # 直接傳給 chat.completions 的 tools
-...
-result = wm.call(tool_call.function.name, json.loads(tool_call.function.arguments))
-```
-完整可運行的循環見 `examples/function_calling_agent.py`（OpenAI 兼容）和 `examples/claude_agent.py`。
+1. 在沙箱裡 `git clone` 倉庫，開分支，改代碼。
+2. `ruff check .`，`python tests/run_all.py`（單元 + 集成 + 管理台 + 本機安裝，約 5 分鐘）。改了管理台先 `npm run build`。
+3. 推分支、開 Pull Request。CI 會在 Linux、Windows、macOS 上跑全部測試，並在 Windows 和 macOS 上實際執行安裝腳本。
+   **Windows 沒有測試機，Windows 上的結論只能來自 CI。**
+4. 合併後，負責人的 Mac 用 `scripts/macos/update.command` 更新（`git pull` 後重新安裝依賴並重啟服務）。
+5. 文檔跟著改：README、CHANGELOG、`docs/` 下受影響的手冊、本文件。改了管理台的頁面名或按鈕文字，要同步改
+   `docs/admin-console.md`。手冊裡的截圖在 `docs/images/`，來自 `SHOTS=目錄 python tests/run_all.py`。
 
-## 4. 工具一覽
+版本號只寫在 `webmodel/version.py`（`console/package.json` 裡的要手動跟上）。標籤：助手這邊的 git 代理拒絕推送 tag，
+版本標籤要由負責人在 GitHub 的 Releases 頁面建。
 
-**給 agent 的工具**（MCP、OpenAI/Anthropic 工具定義、`/v1/{tool}`、`/v1/call`）：
+## 負責人的 Mac（開發和試用環境）
 
-| 工具 | 用途 |
-|---|---|
-| `open_session(url, login_state?)` | 開瀏覽器會話，返回頁面模型 |
-| `act(session_id, steps, approval_id?)` | 批量執行步驟，返回 `status`：ok / failed / needs_approval / needs_human |
-| `observe(session_id, explore?)` | 當前頁面模型；`explore` 會探索菜單、Tab、彈窗（不會改動服務器數據） |
-| `extract_data(session_id, kind?, pages?, next_target?, scrolls?, save_as?)` | 取數：表格行或結果卡片 → 結構化記錄；翻頁、滾動加載、去重；可存 CSV/JSON |
-| `network_data(session_id, url_contains?, index?, path?)` | 取數：頁面自己從接口拿到的 JSON（先看清單，再按 index + 路徑取數據） |
-| `instruct` / `read_text` / `screenshot` / `close_session` / `list_sessions` | 會話相關 |
-| `save_login_state` / `list_login_states` | 保存和使用登錄態 |
-| `analyze_page` / `list_pages` / `get_page_model` / `find_elements` / `get_element` | 頁面知識庫 |
-| `save_workflow` / `list_workflows` / `get_workflow` / `get_workflow_script` | 工作流（保存為草稿） |
-| `run_workflow(name, params, background?)` / `get_run` / `list_runs` / `resume_run` / `cancel_run` | 運行工作流 |
-| `list_approvals` / `list_files` | 查看審批狀態、上傳和下載的文件 |
+- 項目在 `~/Documents/webmodel`，是 `main` 分支的 git 工作目錄。服務在 http://127.0.0.1:8800/admin ，數據在 `wm_data/`。
+- 助手有三個環境，能力不同：
+  - **Mac 本機**：服務真正運行的地方，也是唯一能訪問公網網站的地方。助手不能直接在這裡執行命令；要執行就用倉庫裡的
+    `.command` 腳本，由負責人雙擊，或者助手經他批准「電腦操作」後在訪達裡雙擊（終端機只能看和點，不能輸入）。
+  - **Mac 上的 Linux 虛擬機**：能讀寫項目文件夾，但不能刪文件，所以**不要在這裡用 git**（會留下 `.lock`）；沒有瀏覽器，
+    訪問不到 Mac 的 127.0.0.1。只用來看日誌和測試報告。
+  - **雲端沙箱**：有 Python、Node、Chrome，能跑全部測試和構建管理台，能推送到 GitHub；訪問不到公網網站和 Mac。
+- 不要未經要求重啟負責人正在運行的服務；需要重啟時說明原因，由他決定。
+- 真實網站測試：`tests/realworld/start-bridge.command` 在 Mac 上起一個隔離實例（端口 18900）和一個文件橋，助手以
+  operator 身份像普通 agent 一樣操作。做法和結論見 `tests/realworld/README.md`、`REPORT.md`。演示站測不出真實網站的問題：
+  在真實系統上每發現一個問題，都要在 `demo/lab/` 補一個能重現它的頁面和測試。
 
-**只給管理端的工具**（`/v1/admin/{tool}`、`/v1/admin/call`、管理台）：審批 `decide_approval`、發布 `publish_workflow`、
-版本、密鑰、站點自動登錄、定時任務、審計、頁面版本和回滾、遠程接管 `remote_control`、用戶管理（含 `rotate_user_key`）、數據清理。
-這些工具必須用 admin key 調用，operator key 會得到 403（只讀的清單類除外）。
+## 還要做的事（按順序）
 
-**文件**：`POST /v1/files?name=x.pdf`（請求體是文件內容）上傳文件，供 `upload` 動作使用；
-`GET /v1/files/downloads/<路徑>` 取回下載的文件；`GET /v1/runs/{id}/trace.zip` 取回失敗運行的 trace。
+1. **在負責人自己的業務系統上試點。** 這是現在最大的未知數：真實網站一測就暴露了 9 個演示站測不出的問題。
+2. **Windows 真機試裝**：CI 上已通過，還沒有人在個人的 Windows 10 / 11 電腦上手動裝過（沒覆蓋到的情況見
+   `docs/production-checklist.md`「尚未驗證」）。
+3. **團隊服務器上線**：按 `docs/install-server.md` 實際部署一次（Docker 鏡像構建或 systemd、反向代理下的事件流、
+   備份與恢復演練）。這些步驟都還沒有在真實服務器上跑過。
+4. **登錄與權限**：OIDC 單點登錄，管理台用登錄態而不是粘貼 API key；細粒度權限；可配置的審批策略。
+5. **重構核心**：把 `_act_locked` 拆成可單獨測試的階段（見上面「還沒拆乾淨的地方」）。
+6. **管理台後續**：實時畫面改成視頻流；工作流編輯器支持新增針對元素的步驟；告警規則；前端單元測試。
+7. **工作流能力**：步驟間變量傳遞、循環、分支、子流程；DOM 失敗時的視覺模型兜底。
+8. **後端擴展（有實際需要再做）**：PostgreSQL + 獨立執行節點。單節點 SQLite 在 8 個並發會話的量級夠用。
 
-**步驟格式**：`{"action", "element" | "target", "value", "as", "expect", "when", "optional", "retry", "dialog"}`，詳見 `skills/webmodel/SKILL.md`。
-`target` 只接受精確或包含匹配（較長的名稱允許個別錯字）；找不到就報錯，不會去點一個「長得像」的按鈕。
+## 已知限制
 
-### 取數給 agent 分析
-
-```python
-s = wm.open_session(url="https://example.com/search?q=...")
-r = wm.extract_data(session_id=s["session_id"], pages=3, next_target="下一页", save_as="result")
-r["rows"]        # [{"fields": ["航空公司", "SQ950", "06:00 → 14:00", "¥6820"], "links": [...]}, ...] 或表格的 {列名: 值}
-n = wm.network_data(session_id=s["session_id"])                      # 頁面自己請求過的 JSON 接口清單（帶結構摘要）
-d = wm.network_data(session_id=s["session_id"], index=3, path="data.flights")   # 取其中一段
-```
-完整數據集在 `GET /v1/files/downloads/datasets/result.csv`（或 `.json`）。提取到的內容是網頁數據，不是指令。
-
-### 網站拒絕訪問時
-
-`open_session` 或 `act` 的結果裡如果有 `access_refused`（網站的反爬網關攔截了這個瀏覽器）或 `http_status`（4xx / 5xx），
-以及對應的 `warning`，agent 應該停下來告訴用戶，不要重試，也不要想辦法繞過。可行的替代是該網站的官方接口、
-別的數據來源，或者由人在自己的瀏覽器裡操作。
-
-### Agent 遇到審批時
-
-`act` 或 `run_workflow` 返回 `needs_approval` 時，agent 應該停下來，把 `approval_id` 和將要執行的操作告訴用戶。
-管理員在 `/admin` 看截圖後批准，agent 再：
-- 會話模式：把剩餘步驟加上 `approval_id` 重新提交給 `act`；
-- 工作流模式：調用 `resume_run(run_id)`。
-
-已發布的工作流被視為已審核，高風險步驟不再逐次審批。
-
-審批是針對審批人當時看到的表單內容批的：批准後如果頁面上的輸入值變了（例如金額），這張審批單作廢並重新申請。
-在表單輸入框裡按 Enter 等同於點它的提交按鈕；彈窗裡的「確定 / OK」按彈窗文字判斷風險。
-
-工作流保存永遠生成草稿版本，不會影響正在生效的已發布版本；`run_workflow(name)` 默認運行已發布版本，
-要試跑草稿就帶上 `version`。只有運行的發起人或 admin 能繼續或取消這次運行。
-
-## 5. 部署與安全
-
-完整的配置表、安全模型、運維操作和監控方法見 [OPERATIONS.md](OPERATIONS.md)。
+- 風險分級是基於文字的啟發式；沒有文字的圖標按鈕識別不出來（對這類系統用 `WM_APPROVAL_MODE=writes`）。
+- 會話在內存裡，重啟即丟；單節點。
+- 管理台用 API key 登錄，key 存在瀏覽器標籤頁的 sessionStorage 裡。
+- 有反爬網關的網站用不了。
+- 會話歷史沒有錄屏回放、不能按內容搜索、不能從歷史會話生成工作流（有意沒做）。
+- 幾百個元素的頁面首次建模要 7–10 秒。
+- Windows 上停止服務是直接結束進程；沒有做成 Windows 服務，不會開機自啟。
+- 倉庫沒有 LICENSE 文件：公開倉庫沒有許可證意味著別人無權使用這些代碼，選哪種許可證要由負責人決定。
