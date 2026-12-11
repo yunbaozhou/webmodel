@@ -1,6 +1,6 @@
 # 交接說明：繼續開發 webmodel（給新對話窗口）
 
-最後更新：2026-12-11，版本 3.4.0。
+最後更新：2026-12-11，版本 3.5.0。
 
 ## 你要接手的項目
 webmodel 是一個給 AI agent 用的網頁自動化服務：給一個 URL，系統提取頁面的按鈕、輸入框、下拉框等元素，生成結構化「頁面模型」；agent 讀模型、批量下步驟，系統用 Playwright 確定性執行（不靠截圖、不逐步問模型）；做成一次可存成帶參數、有版本、需審批發布的工作流，之後無人值守重放；還能把頁面數據提取成結構化記錄給 agent 分析。人通過管理台審批、看運行、接管會話。
@@ -8,7 +8,7 @@ webmodel 是一個給 AI agent 用的網頁自動化服務：給一個 URL，系
 - 代碼位置（我的 Mac，Apple 芯片，繁體中文 macOS）：`~/Documents/webmodel`。開工前先申請訪問這個文件夾，讀 README.md、CHANGELOG.md、PRODUCTION_CHECKLIST.md、OPERATIONS.md、AGENTS.md、docs/ 下的三份手冊（本機部署與使用教程、Windows 安裝手冊、管理台使用手冊、服務器安裝手冊）、tests/realworld/REPORT.md。
 - 手冊要跟著界面走：改了管理台的頁面名或按鈕文字，要同步改 docs/管理台使用手冊.md、教程第二、四、五步和 OPERATIONS.md 第 4 節（3.2 剛做完時這幾處還是舊管理台的叫法，是後補的）。手冊裡的截圖在 docs/images/，來自 `SHOTS=目錄 bash tests/run_all.sh`。
 - 技術棧：Python 3.12（uv 建的 `.venv`）、Playwright（本機 Google Chrome）、FastAPI + uvicorn、MCP Python SDK、SQLite（WAL，啟動時自動遷移）、cryptography。管理台：React + TypeScript + Vite，源碼在 `console/`，構建產物在 `webmodel/console/`（已提交）。
-- 測試：單元 37 項 + 集成 123 項 + 管理台瀏覽器測試 28 項 + 本機安裝 12 項（`tests/run_all.sh`，macOS 上雙擊 `運行測試.command`）。演示站在 `demo/`。
+- 測試：單元 38 項 + 集成 136 項 + 管理台瀏覽器測試 31 項 + 本機安裝 12 項（`tests/run_all.sh`，macOS 上雙擊 `運行測試.command`）。演示站在 `demo/`。
 - 回答用繁體中文。
 
 ## 已經定下來的決定
@@ -78,6 +78,6 @@ webmodel 是一個給 AI agent 用的網頁自動化服務：給一個 URL，系
 - 會話在內存裡，重啟即丟；單節點。
 - 管理台用 API key 登錄，key 存在瀏覽器標籤頁的 sessionStorage 裡。
 - 有反爬網關的網站用不了。
-- 管理台的「運行」只記錄工作流的運行。agent 在會話裡臨時做的操作（沒存成工作流的），會話開著時能在「會話」裡看，關掉之後只留在審計日誌裡，而審計日誌只有 admin 能看：普通用戶回看不了自己做過的臨時操作。我問過這一點，還沒決定要不要做「會話歷史」。
+- 會話歷史（3.5）：agent 臨時會話的步驟和截圖記在 `runs` 表裡（`kind='session'`），管理台「會話 → 歷史」可看，每人只看自己的。有意沒做：錄屏回放、按內容搜索、從歷史會話生成工作流。
 - 幾百個元素的頁面首次建模要 7–10 秒。
 - Windows 上停止服務是直接結束進程（沒有優雅關閉）；沒有做成 Windows 服務，不會開機自啟。

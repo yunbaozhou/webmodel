@@ -67,7 +67,7 @@ WM_ALLOWED_HOSTS=erp.mycorp.com,oa.mycorp.com webmodel serve --host 0.0.0.0 --po
 | `WM_MAX_STEPS_PER_CALL` | 60 | 每次 act 最多步驟數 |
 | `WM_MAX_ELEMENTS` | 400 | 每個頁面最多建模多少個元素 |
 | `WM_VERIFY_BUDGET_S` | 6 | 每次建模最多花多少秒驗證定位器。超出的元素先只保留頁面內已驗證的 css 定位器，下次訪問補全。大頁面首次打開的耗時大致等於這個值 |
-| `WM_STEP_SHOTS` | runs | 逐步截圖：`runs` 工作流運行的每一步（管理台運行時間軸用）、`all`、`off`。截圖會拍到頁面上的業務數據，按 `WM_RETENTION_DAYS` 清理 |
+| `WM_STEP_SHOTS` | all | 逐步截圖：`all` 工作流運行和 agent 臨時會話的每一步（管理台的運行時間軸和會話歷史用）、`runs` 只給工作流運行、`off`。截圖會拍到頁面上的業務數據，按 `WM_RETENTION_DAYS` 清理；每張約幾十到一百多 KB，每步多花 0.1–0.3 秒 |
 | `WM_WORKERS` | 4 | 工作流並發運行數 |
 | `WM_RATE_LIMIT` | 240 | 每用戶每分鐘調用次數 |
 | `WM_TRACE` | on_failure | 保存 Playwright trace：`off` / `on_failure` / `always` |
@@ -158,7 +158,7 @@ WM_ALLOWED_HOSTS=erp.mycorp.com,oa.mycorp.com webmodel serve --host 0.0.0.0 --po
 ## 7. 測試
 
 ```bash
-python tests/run_all.py  # 單元（37 項）+ 生產集成（123 項）+ 管理台瀏覽器測試（28 項）+ 本機安裝（12 項），自動起演示站和服務
+python tests/run_all.py  # 單元（38 項）+ 生產集成（136 項）+ 管理台瀏覽器測試（31 項）+ 本機安裝（12 項），自動起演示站和服務
 ```
 改了 `console/` 下的源碼後：`cd console && npm ci && npm run build`（輸出到 `webmodel/console/`），再跑測試。
 界面文字以繁體中文為鍵：英文在 `console/src/en.json`，簡體由 `python console/scripts/i18n.py` 生成。

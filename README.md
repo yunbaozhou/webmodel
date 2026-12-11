@@ -1,4 +1,4 @@
-# webmodel 3.4：給 AI Agent 用的生產級網頁操作服務
+# webmodel 3.5：給 AI Agent 用的生產級網頁操作服務
 
 把網頁變成**結構化模型**（元素 id、角色、名稱、選項、所在行、隱藏的彈窗和下拉），
 Agent 讀模型、批量下步驟，系統用 Playwright **確定性執行**：不靠截圖，也不用每一步問模型。
@@ -39,7 +39,7 @@ export WM_DATA=./wm_data
 webmodel user add admin --role admin            # 管理員 key（審批、發布）
 webmodel user add my-agent --role operator      # 給 agent 用的 key
 WM_ALLOWED_HOSTS=erp.mycorp.com webmodel serve  # http://127.0.0.1:8800  /admin  /docs  /mcp
-python tests/run_all.py                         # 全量測試（三個系統通用）：37 項單元 + 123 項集成 + 28 項管理台 + 12 項本機安裝
+python tests/run_all.py                         # 全量測試（三個系統通用）：38 項單元 + 136 項集成 + 31 項管理台 + 12 項本機安裝
 ```
 Docker：`docker compose run --rm webmodel webmodel user add admin --role admin && docker compose up -d`
 
@@ -112,7 +112,7 @@ webmodel/
 console/         管理台源碼（React + TypeScript + Vite）；`npm run build` 輸出到 webmodel/console/（已提交，部署不需要 Node）
 deploy/          systemd 單元、環境變量示例、Caddy 配置、每日備份腳本
 demo/            演示站：shop（登錄→列表→詳情→退款彈窗）、lab（組件、驗證碼、注入、風險、航班列表、查詢參數路由、真實網站裡見到的表單寫法）
-tests/           unit/（37 項）、test_production.py（123 項）、test_console.py（28 項，真瀏覽器點管理台）、test_local.py（12 項）、run_all.py
+tests/           unit/（38 項）、test_production.py（136 項）、test_console.py（31 項，真瀏覽器點管理台）、test_local.py（12 項）、run_all.py
                  realworld/（真實網站測試橋和記錄）
 config.env       本機的啟動配置（時區、網站訪問的初始設置）；允許訪問哪些網站平時在管理台「系統」頁改，不用重啟
 CHANGELOG.md     版本變更記錄
