@@ -1,5 +1,34 @@
 # 變更記錄
 
+## 3.3.0（2026-12-10）
+
+Windows 支持，以及三個系統通用的啟動和測試入口。數據庫無需遷移；macOS 的 `.command` 腳本沒有改動。
+
+**新增**
+- `windows\install-and-start.bat`、`stop.bat`、`run-tests.bat`、`demo.bat`：Windows 10 / 11 上雙擊安裝和啟動。
+  已有 Python 3.10+ 就用它，否則用 uv 準備 Python 3.12（不需要管理員權限）。
+- `python -m webmodel local start|stop|status`（`webmodel/local.py`）：三個系統通用的本機啟動程序。讀 `config.env`、
+  首次啟動創建用戶並寫 `keys.txt`、後台啟動服務和演示站、等待就緒、打開管理台。停止時先核對進程號確實是 webmodel
+  的進程再結束它。
+- 瀏覽器查找認識 Windows：Google Chrome（系統級和用戶級安裝），沒有時用 Microsoft Edge。
+- `tests/run_all.py`：全量測試的跨平台入口（`tests/run_all.sh` 改為調用它）；新增 `tests/test_local.py`（12 項）。
+- CI 改為在 Linux、Windows、macOS 上各跑全部測試，並在 Windows 上實際執行安裝腳本。
+- `docs/Windows安裝手冊.md`；`.gitattributes`（固定 `.bat` / `.command` 的換行符）。
+
+**修復（影響 Windows）**
+- 密鑰庫的 key、保存的登錄狀態、`keys.txt` 在 Windows 上用訪問控制列表限制為只有當前賬號可讀（之前的 `chmod 600`
+  在 Windows 上不起作用）。
+- 依賴裡加上 `tzdata`（僅 Windows）：Windows 沒有系統時區庫，之前設了 `WM_TZ` 定時任務會報錯。`WM_TZ` 寫錯時
+  現在退回本機時間並記一條警告，不再報錯。
+- `list_files` 返回的下載路徑統一用 `/`（之前在 Windows 上會是 `\`，拼不成下載地址）。
+- 輸出被重定向到文件或管道時在 Windows 上統一用 UTF-8（之前按系統代碼頁，遇到個別字符會報錯）。
+
+**驗證情況（如實）**：Linux 和 macOS 上 32 項單元 + 112 項集成 + 26 項管理台 + 12 項本機安裝測試通過。Windows 上由 GitHub Actions 驗證（Windows Server 2025 + Chrome）：
+同樣的全部測試通過，`windows\install-and-start.bat`、`demo.bat`、`stop.bat` 實際執行通過。還沒有人在個人的 Windows 10 / 11 電腦上手動裝過，
+見 PRODUCTION_CHECKLIST.md「尚未驗證」。
+
+**CI 首輪發現並修掉的兩個問題**：工作流文件在作業級 `env` 裡用了 `runner` 上下文（GitHub 直接拒絕整個文件）；`examples/quick_demo.py` 在沒有鍵盤輸入時（腳本或 CI 裡運行）等回車會報錯，現在停在審批這一步並正常退出。
+
 ## 3.2.0（2026-12-10）
 
 新管理台 + 真實網站測試後的修復。數據庫無需遷移。

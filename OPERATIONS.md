@@ -2,6 +2,10 @@
 
 ## 1. 部署
 
+支持 macOS、Linux、Windows 10 / 11。單機試用：macOS 雙擊 `安裝並啟動.command`，Windows 雙擊 `windows\install-and-start.bat`
+（見 docs/Windows安裝手冊.md），Linux 桌面執行 `python -m webmodel local start`。三者讀同一個 `config.env`。
+團隊共用的服務器建議用 Linux，按下面的步驟或 docs/服務器安裝手冊.md。
+
 ### 首次部署
 ```bash
 pip install -e .            # 或 docker compose build
@@ -76,7 +80,7 @@ WM_ALLOWED_HOSTS=erp.mycorp.com,oa.mycorp.com webmodel serve --host 0.0.0.0 --po
 | `WM_LOG_JSON` | 1 | 結構化日誌（stderr，JSON 每行一條） |
 | `WM_METRICS_PUBLIC` | 0 | 設為 1 時，`/metrics` 不需要鑑權（僅限內網） |
 | `WM_HEADED` | 0 | 顯示瀏覽器窗口（調試用） |
-| `WM_CHROME` / `WM_USE_BUNDLED` | | 指定 Chrome 路徑 / 使用 Playwright 自帶瀏覽器 |
+| `WM_CHROME` / `WM_USE_BUNDLED` | | 指定瀏覽器的完整路徑 / 使用 Playwright 自帶瀏覽器。默認自動查找 Google Chrome；Windows 上找不到 Chrome 時用 Microsoft Edge |
 | `WM_STDIO_KEY` | | stdio 模式使用的 API key（不設時以 operator 身份 `local-agent` 運行） |
 | `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` + `OPENAI_BASE_URL` + `WM_MODEL` | | 可選：服務端 `instruct` 規劃，以及 LLM 輔助的修復匹配 |
 
@@ -140,9 +144,10 @@ WM_ALLOWED_HOSTS=erp.mycorp.com,oa.mycorp.com webmodel serve --host 0.0.0.0 --po
 ## 7. 測試
 
 ```bash
-bash tests/run_all.sh    # 單元（28 項）+ 生產集成（112 項）+ 管理台瀏覽器測試（26 項），自動起演示站和服務
+python tests/run_all.py  # 單元（32 項）+ 生產集成（112 項）+ 管理台瀏覽器測試（26 項）+ 本機安裝（12 項），自動起演示站和服務
 ```
 改了 `console/` 下的源碼後：`cd console && npm ci && npm run build`（輸出到 `webmodel/console/`），再跑測試。
 界面文字以繁體中文為鍵：英文在 `console/src/en.json`，簡體由 `python console/scripts/i18n.py` 生成。
-測試使用獨立端口（18800 / 18765 / 18766，可用 `PORT`、`DEMO_PORT`、`AUX_PORT` 覆蓋）和臨時數據目錄，
-不會碰正在運行的服務和它的數據。macOS 上可以直接雙擊 `運行測試.command`。
+測試使用獨立端口（18800 / 18765 / 18766 / 18801，可用 `PORT`、`DEMO_PORT`、`AUX_PORT`、`LOCAL_PORT` 覆蓋）和臨時數據目錄，
+不會碰正在運行的服務和它的數據。三個系統都能跑（`bash tests/run_all.sh` 是同一個入口的包裝）；macOS 上可以雙擊
+`運行測試.command`，Windows 上雙擊 `windows\run-tests.bat`。推送到 GitHub 後 CI 會在 Linux、Windows、macOS 上各跑一遍。

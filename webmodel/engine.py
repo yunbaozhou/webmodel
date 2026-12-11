@@ -40,7 +40,7 @@ from .db import DB
 from .egress import EgressProxy
 from .obs import Metrics, Notifier, log, warn
 
-VERSION = "3.2.0"
+VERSION = "3.3.0"
 
 
 class NeedsAction(Exception):
@@ -1219,8 +1219,7 @@ class Engine:
         s = self._owned(p, sid)
         path = S.state_path(p.tenant, name, must_exist=False)
         await s.context.storage_state(path=path)
-        import os
-        os.chmod(path, 0o600)
+        S.private_file(path)
         self._audit(p, "save_login_state", {"name": name}, sid)
         return {"saved": name, "use": f"open_session(url, login_state='{name}')"}
 
@@ -1822,7 +1821,7 @@ class Engine:
         up = self.s.data / "uploads" / p.tenant
         dn = self.s.data / "downloads" / p.tenant
         return {"uploads": sorted(f.name for f in up.glob("*")) if up.exists() else [],
-                "downloads": sorted(str(f.relative_to(dn)) for f in dn.rglob("*") if f.is_file()) if dn.exists() else []}
+                "downloads": sorted(f.relative_to(dn).as_posix() for f in dn.rglob("*") if f.is_file()) if dn.exists() else []}
 
     def download_path(self, p: S.Principal, rel: str) -> Path:
         base = (self.s.data / "downloads" / p.tenant).resolve()

@@ -279,6 +279,27 @@ async def install_guard(context, *, block_writes: bool = False, on_block=None):
     await context.route("**/*", handler)
 
 
+def private_file(path) -> bool:
+    """Let only the current user read a file that holds a key or a login session.
+    POSIX: mode 0600. Windows: grant the current user full control, then drop the permissions inherited from the
+    folder (in that order, so a failure can never leave the file unreadable). Returns False if it could not be done."""
+    try:
+        if os.name == "nt":
+            import subprocess
+            user = os.environ.get("USERNAME")
+            if not user:
+                return False
+            if os.environ.get("USERDOMAIN"):
+                user = os.environ["USERDOMAIN"] + "\\" + user
+            for args in (["/grant:r", f"{user}:F"], ["/inheritance:r"]):
+                subprocess.run(["icacls", str(path), *args], capture_output=True, timeout=20, check=True)
+        else:
+            os.chmod(path, 0o600)
+        return True
+    except Exception:
+        return False
+
+
 # ============================================================================ secrets vault
 class Vault:
     """Secrets encrypted at rest (Fernet). Key: WM_SECRET_KEY or <data>/secret.key (created 0600)."""
@@ -291,8 +312,8 @@ class Vault:
             kp = s.data / "secret.key"
             if not kp.exists():
                 kp.write_bytes(Fernet.generate_key())
-                os.chmod(kp, 0o600)
-            key = kp.read_text().strip()
+                private_file(kp)
+            key = kp.read_text(encoding="ascii").strip()
         self.f = Fernet(key.encode() if isinstance(key, str) else key)
         self.db = db
 

@@ -1,20 +1,93 @@
 name: ci
-on: [push, pull_request]
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   test:
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
+    name: tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    env:
+      PYTHONUTF8: "1"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: { python-version: "3.12" }
       - uses: actions/setup-node@v4
+        if: runner.os == 'Linux'
         with: { node-version: "22", cache: npm, cache-dependency-path: console/package-lock.json }
       - name: console builds from source and matches the committed build
+        if: runner.os == 'Linux'
         run: |
           cd console && npm ci && npm run build
           git diff --exit-code -- ../webmodel/console || (echo "webmodel/console is stale: run npm run build in console/ and commit" && exit 1)
-      - run: pip install -e ".[test]" && playwright install --with-deps chromium
-      - name: unit + integration + console tests
-        env: { WM_USE_BUNDLED: "1" }
-        run: bash tests/run_all.sh
+      - run: pip install -e ".[test]"
+      # Linux runners: Playwright's own Chromium with its system libraries.
+      # Windows and macOS runners: the installed Google Chrome, as on a user's machine.
+      - if: runner.os == 'Linux'
+        run: playwright install --with-deps chromium && echo "WM_USE_BUNDLED=1" >> "$GITHUB_ENV"
+      - name: unit + integration + console + local install helper
+        env:
+          WM_TEST_TMP: ${{ runner.temp }}    # the runner context is only available at step level
+        run: python tests/run_all.py
+      - name: test logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: logs-${{ matrix.os }}
+          path: |
+            ${{ runner.temp }}/wm_test_*/logs
+          if-no-files-found: ignore
+
+  windows-install:
+    name: Windows install script, as a user runs it
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      WM_NO_PAUSE: "1"
+      WM_NO_BROWSER: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - name: install-and-start.bat (creates .venv, installs, starts the service)
+        shell: cmd
+        run: windows\install-and-start.bat
+      - name: service answers, keys.txt exists, a second start keeps the keys
+        shell: pwsh
+        run: |
+          $h = Invoke-RestMethod http://127.0.0.1:8800/health
+          if (-not $h.ok) { throw "service is not healthy" }
+          "version $($h.version), browser $($h.browser)"
+          if (-not (Test-Path keys.txt)) { throw "keys.txt was not created" }
+          $before = (Get-FileHash keys.txt).Hash
+          cmd /c windows\install-and-start.bat
+          if ($LASTEXITCODE -ne 0) { throw "second start failed" }
+          if ((Get-FileHash keys.txt).Hash -ne $before) { throw "keys.txt changed on the second start" }
+          $acl = (Get-Acl keys.txt).Access | ForEach-Object { "$($_.IdentityReference)" }
+          "keys.txt can be read by: $($acl -join ', ')"
+          if ($acl.Count -ne 1) { throw "keys.txt should be readable by one account only" }
+      - name: demo against the running service (stops at the approval)
+        shell: cmd
+        run: windows\demo.bat
+      - name: stop.bat stops it
+        shell: pwsh
+        run: |
+          cmd /c windows\stop.bat
+          Start-Sleep 2
+          try { Invoke-RestMethod http://127.0.0.1:8800/health -TimeoutSec 3; throw "still running" } catch { if ("$_" -match "still running") { throw } else { "stopped" } }
+      - name: logs
+        if: always()
+        shell: pwsh
+        run: |
+          if (Test-Path server.log) { Get-Content server.log -Tail 60 }

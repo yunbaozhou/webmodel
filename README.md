@@ -1,4 +1,4 @@
-# webmodel 3.2：給 AI Agent 用的生產級網頁操作服務
+# webmodel 3.3：給 AI Agent 用的生產級網頁操作服務
 
 把網頁變成**結構化模型**（元素 id、角色、名稱、選項、所在行、隱藏的彈窗和下拉），
 Agent 讀模型、批量下步驟，系統用 Playwright **確定性執行**：不靠截圖，也不用每一步問模型。
@@ -20,9 +20,18 @@ Agent 讀模型、批量下步驟，系統用 Playwright **確定性執行**：�
 ## 快速開始
 
 **手冊**
-- 本機（macOS）安裝與使用：[docs/本機部署與使用教程.md](docs/本機部署與使用教程.md)
+- macOS 本機安裝與使用：[docs/本機部署與使用教程.md](docs/本機部署與使用教程.md)
+- Windows 安裝：[docs/Windows安裝手冊.md](docs/Windows安裝手冊.md)
+- 團隊服務器安裝（Linux）：[docs/服務器安裝手冊.md](docs/服務器安裝手冊.md)
 - 管理台（網頁後台）怎麼用：[docs/管理台使用手冊.md](docs/管理台使用手冊.md)
-- 團隊服務器安裝：[docs/服務器安裝手冊.md](docs/服務器安裝手冊.md)（尚未在真實服務器上實測）
+
+**支持的系統**
+
+| 系統 | 怎麼裝 | 驗證情況 |
+| --- | --- | --- |
+| macOS | 雙擊 `安裝並啟動.command` | 全部測試（含 3.3）在真機上通過；做過真實網站測試 |
+| Linux | Docker 或 systemd（服務器）；桌面上用 `python -m webmodel local start` | 全部測試通過；Docker / systemd 的安裝步驟還沒在真實服務器上跑過 |
+| Windows 10 / 11 | 雙擊 `windows\install-and-start.bat` | 3.3 新增。GitHub Actions 的 Windows 機器（Windows Server 2025）上全部測試通過，安裝腳本也實際執行通過；還沒有人在個人的 Windows 10 / 11 電腦上手動裝過 |
 
 ```bash
 pip install -e .  &&  playwright install chromium
@@ -30,7 +39,7 @@ export WM_DATA=./wm_data
 webmodel user add admin --role admin            # 管理員 key（審批、發布）
 webmodel user add my-agent --role operator      # 給 agent 用的 key
 WM_ALLOWED_HOSTS=erp.mycorp.com webmodel serve  # http://127.0.0.1:8800  /admin  /docs  /mcp
-bash tests/run_all.sh                           # 全量測試：28 項單元 + 112 項集成 + 26 項管理台瀏覽器測試
+python tests/run_all.py                         # 全量測試（三個系統通用）：32 項單元 + 112 項集成 + 26 項管理台 + 12 項本機安裝
 ```
 Docker：`docker compose run --rm webmodel webmodel user add admin --role admin && docker compose up -d`
 

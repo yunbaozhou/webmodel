@@ -11,6 +11,8 @@ Users / admin (works directly on the data directory)
   webmodel purge
   webmodel backup [DIR]            consistent snapshot of the data directory (database, login states, uploads,
                                    page pictures) as one .tar.gz; safe while the service is running
+One machine (Windows / macOS / Linux): install helper used by the start scripts
+  webmodel local start|stop|status [--root DIR] [--port 8800]   reads config.env, creates keys.txt on first start
 Local developer tools (no server)
   webmodel analyze URL -o page.kb.json | show page.kb.json | plan/do/run/codegen (see --help)
 """
@@ -20,6 +22,7 @@ import argparse
 import asyncio
 import getpass
 import json
+import os
 import sys
 
 from . import kb as K
@@ -132,11 +135,28 @@ def backup(data, dest) -> str:
     return str(out)
 
 
+def _utf8_output():
+    """Windows: output that goes to a file or a pipe would use the system code page (cp950, cp936, cp1252 ...), which
+    cannot hold every character we print. Use UTF-8 there; a console window already shows Unicode correctly."""
+    if os.name != "nt":
+        return
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            if stream is not None and not stream.isatty():
+                stream.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
+    _utf8_output()
     if argv and argv[0] == "serve":
         from .server import main as serve
         return serve(argv[1:])
+    if argv and argv[0] == "local":
+        from .local import main as local_main
+        sys.exit(local_main(argv[1:]))
     if argv and argv[0] in ("user", "approve", "reject", "approvals", "secret", "purge", "backup"):
         sys.exit(admin_main(argv))
 
