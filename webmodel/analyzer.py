@@ -108,6 +108,66 @@ _STABLE_JS = """([quiet, max]) => new Promise(resolve => {
 })"""
 
 
+# Runs in every page before the page's own scripts (context.add_init_script). Front-end frameworks bind clicks with
+# addEventListener on plain elements: uni-app / Taro views, Vue and Svelte handlers. Such an element has no onclick
+# attribute, no role and, on mobile sites, no pointer cursor, so nothing in the DOM says "this can be clicked".
+# The hook remembers which elements were given a click listener; extract.js asks it. It changes nothing for the
+# page: the original function is called through a Proxy with the same arguments.
+CLICK_HOOK_JS = """(() => {
+  if (window.__wmHasClick) return;
+  const marked = new WeakSet();
+  const orig = EventTarget.prototype.addEventListener;
+  EventTarget.prototype.addEventListener = new Proxy(orig, {
+    apply(target, self, args) {
+      try { if (self && self.nodeType === 1 && (args[0] === 'click' || args[0] === 'tap')) marked.add(self); } catch (e) {}
+      return Reflect.apply(target, self, args);
+    }
+  });
+  Object.defineProperty(window, '__wmHasClick', {value: (el) => marked.has(el), enumerable: false});
+})()"""
+
+
+async def prepare_context(ctx) -> None:
+    """What every browser context needs before its first page loads."""
+    await ctx.add_init_script(CLICK_HOOK_JS)
+
+
+_HAS_CONTROLS_JS = """() => !!document.querySelector(
+  'a[href],button,input:not([type=hidden]),select,textarea,[role=button],[role=link],[onclick],uni-button,taro-button-core')"""
+
+
+async def settle_rendered(page: Page, net_ms: int = 6000, render_ms: int = 3000) -> None:
+    """For a page that shows nothing to act on yet: single-page apps draw a loading indicator, fetch their data and
+    only then render. Wait for the network to go quiet, then a little longer for a control to appear; both waits
+    are bounded, so a page that really has no controls costs a few seconds once."""
+
+    async def quiet():  # the page had its chance: network idle, plus time to draw
+        try:
+            await page.wait_for_load_state("networkidle", timeout=net_ms)
+        except Exception:
+            pass
+        await asyncio.sleep(render_ms / 1000)
+
+    async def controls():  # the usual way out: a control shows up
+        # polled from here: wait_for_function evaluates its text inside the page, which a strict CSP forbids
+        while True:
+            try:
+                if await page.evaluate(_HAS_CONTROLS_JS):
+                    return
+            except Exception:
+                pass
+            await asyncio.sleep(0.2)
+
+    tasks = [asyncio.ensure_future(quiet()), asyncio.ensure_future(controls())]
+    try:
+        await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        for t in tasks:
+            t.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+    await settle(page, 250, 2000)
+
+
 async def settle(page: Page, quiet_ms: int = 250, max_ms: int = 3000):
     """Wait until the DOM stops changing for quiet_ms (bounded by max_ms).
     Network-idle is not used: long-polling / websocket pages never become idle."""
@@ -404,6 +464,7 @@ async def analyze_in_browser(browser, url: str, *, explore_states: bool = True, 
                              storage_state: str | None = None, existing: dict | None = None, log=print,
                              guard: bool = False) -> dict[str, Any]:
     ctx = await browser.new_context(storage_state=storage_state, viewport={"width": 1366, "height": 900})
+    await prepare_context(ctx)
     try:
         if guard:
             from .security import install_guard

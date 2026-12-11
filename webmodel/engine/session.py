@@ -43,4 +43,5 @@ class Session:
     hist_id: str | None = None
     hist_n: int = 0                                   # last step number handed out
     log: list[dict] = field(default_factory=list)
+    waited_empty: set = field(default_factory=set)    # addresses where we already waited for a late render
     net_bytes: int = 0

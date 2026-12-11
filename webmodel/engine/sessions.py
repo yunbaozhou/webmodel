@@ -23,6 +23,7 @@ class SessionsMixin:
         state = S.state_path(p.tenant, login_state) if login_state else None
         ctx = await self._browser.new_context(storage_state=state, viewport={"width": 1366, "height": 900},
                                               accept_downloads=True, service_workers="block")
+        await A.prepare_context(ctx)
         holder = {}
 
         def on_block(url, why):
@@ -216,6 +217,13 @@ class SessionsMixin:
         if kb:  # elements verified in full earlier keep their locators; partially verified ones get another go
             known = {sig for sig, eid in kb.get("_sigs", {}).items() if not kb["elements"].get(eid, {}).get("partial")}
         live = await A.extract_page(page, self.s.max_elements, known=known, budget_s=self.s.verify_budget_s)
+        if not live and page.url not in s.waited_empty:
+            # nothing to act on: most likely a single-page app that has not rendered yet. Wait once per address.
+            s.waited_empty.add(page.url)
+            t0 = time.time()
+            await A.settle_rendered(page)
+            live = await A.extract_page(page, self.s.max_elements, known=known, budget_s=self.s.verify_budget_s)
+            log(f"late render: waited {int((time.time() - t0) * 1000)} ms, {len(live)} elements", page=pid)
         if kb is None:
             kb = A.new_kb(page.url, page.url, await page.title())
             ids, _ = A.register(kb, live, "S0")

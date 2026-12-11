@@ -8,13 +8,51 @@
     'menuitemcheckbox', 'menuitemradio', 'treeitem', 'gridcell'
   ]);
 
+  // Cut off by an ancestor that hides what overflows it: the slides of a carousel or tab pager that are not the
+  // current one. An ancestor that scrolls does not hide anything (its content can be scrolled into its box), so
+  // from there upwards the element counts as being anywhere inside that box.
+  // Positioned elements are only clipped by their containing block and what is above it; fixed ones by nothing.
+  const clippedAway = (el, r) => {
+    let x1 = r.left, x2 = r.right, y1 = r.top, y2 = r.bottom;
+    let pos = getComputedStyle(el).position;
+    for (let a = el.parentElement; a && a !== document.body && a !== document.documentElement; a = a.parentElement) {
+      const s = getComputedStyle(a);
+      const contains = s.position !== 'static' || s.transform !== 'none';
+      if (pos === 'fixed') { if (s.transform === 'none') continue; }
+      else if (pos === 'absolute' && !contains) continue;
+      pos = s.position === 'static' ? 'static' : s.position;
+      if (s.overflowX === 'visible' && s.overflowY === 'visible') continue;
+      const b = a.getBoundingClientRect();
+      const scrollsX = /auto|scroll/.test(s.overflowX) && a.scrollWidth > a.clientWidth + 1;
+      const scrollsY = /auto|scroll/.test(s.overflowY) && a.scrollHeight > a.clientHeight + 1;
+      if (scrollsX) { x1 = b.left; x2 = b.right; }
+      else if (s.overflowX !== 'visible' && (x2 <= b.left + 1 || x1 >= b.right - 1)) return true;
+      if (scrollsY) { y1 = b.top; y2 = b.bottom; }
+      else if (s.overflowY !== 'visible' && (y2 <= b.top + 1 || y1 >= b.bottom - 1)) return true;
+    }
+    return false;
+  };
+
   const isVisible = (el) => {
     const r = el.getBoundingClientRect();
     if (r.width < 1 || r.height < 1) return false;
     const s = getComputedStyle(el);
     if (s.visibility === 'hidden' || s.display === 'none' || parseFloat(s.opacity) === 0) return false;
+    if (clippedAway(el, r)) return false;
     return true;
   };
+
+  // Frameworks that draw the placeholder as an element next to the <input> (uni-app, Taro) hide it once the field
+  // has a value; its text is still the field's name.
+  const drawnPlaceholder = (el) => {
+    const p = el.parentElement && el.parentElement.querySelector('[class*=placeholder]');
+    return p && !p.contains(el) ? text(p.textContent).slice(0, 40) : '';
+  };
+
+  // Elements a front-end framework gave a click handler (recorded by the hook installed before the page's scripts).
+  const listens = (el) => typeof window.__wmHasClick === 'function' && window.__wmHasClick(el);
+  // Custom elements of mobile web frameworks that are buttons and links by definition.
+  const FRAMEWORK_ROLES = {'uni-button': 'button', 'uni-navigator': 'link', 'taro-button-core': 'button', 'taro-navigator-core': 'link'};
 
   const text = (s) => (s || '').replace(/\s+/g, ' ').trim();
 
@@ -23,6 +61,7 @@
     const type = (el.getAttribute('type') || '').toLowerCase();
     if (tag === 'a' && el.hasAttribute('href')) return 'link';
     if (tag === 'button' || tag === 'summary') return 'button';
+    if (FRAMEWORK_ROLES[tag]) return FRAMEWORK_ROLES[tag];
     if (tag === 'select') return (el.multiple || el.size > 1) ? 'listbox' : 'combobox';
     if (tag === 'textarea') return 'textbox';
     if (tag === 'input') {
@@ -172,6 +211,23 @@
         if (!text(el.innerText) && !el.querySelector('img,svg')) continue;
         role = 'generic-clickable';
         custom = true;
+      } else if (listens(el)) {
+        // Only a click handler says this is a control. Accept it with a short label, or as a small icon.
+        // A wrapper whose text is nothing but the labels of the handlers inside it is not a control of its own.
+        const label = text(el.innerText);
+        if (label.length > 80) continue;
+        if (!label && !el.querySelector('img,svg')) {
+          const b = el.getBoundingClientRect();
+          if (b.width > 64 || b.height > 64) continue;        // an unlabeled area, not an icon button
+        }
+        const inner = [...el.querySelectorAll('*')].filter(listens);
+        if (inner.length) {
+          let own = label;
+          for (const d of inner) own = own.replace(text(d.innerText), '');
+          if (text(own).length < 2) continue;
+        }
+        role = 'generic-clickable';
+        custom = true;
       }
     }
     if (!role) continue;
@@ -212,7 +268,35 @@
       name: !!nameAttr && uniq(tag + '[name="' + nameAttr.replace(/"/g, '\\"') + '"]'),
     };
     let name = accName(el), nameFrom = null;
-    if (!name && ['input', 'select', 'textarea'].includes(tag)) { name = nearbyText(el); if (name) nameFrom = 'nearby'; }
+    if (!name && ['input', 'select', 'textarea'].includes(tag)) { name = nearbyText(el) || drawnPlaceholder(el); if (name) nameFrom = 'nearby'; }
+    if (!name && custom) {
+      // an icon-only control (a hand-drawn checkbox or radio circle): the words beside it say what it is
+      const side = (n) => (n && !n.querySelector('input,select,textarea,button') ? text(n.innerText) : '');
+      const t = side(el.nextElementSibling) || side(el.previousElementSibling) || (el.parentElement ? side(el.parentElement) : '');
+      if (t) { name = t.slice(0, 60); nameFrom = 'nearby'; }
+      else {
+        // an icon inside a field's row (clear, show password, scan): say what the icon is, if its class tells, and which field
+        const cls = (el.getAttribute('class') || '') + ' ' + [...el.querySelectorAll('[class]')].slice(0, 4).map(c => c.getAttribute('class')).join(' ');
+        const kind = (cls.match(/clear|close|delete|eye|search|scan|plus|minus|add|more|back|arrow|refresh|edit|copy/i) || ['icon'])[0].toLowerCase();
+        let field = null;
+        for (let up = el.parentElement, k = 0; up && k < 3 && !field; up = up.parentElement, k++) {
+          const f = up.querySelectorAll('input:not([type=hidden]),textarea');
+          if (f.length === 1) field = f[0]; else if (f.length > 1) break;
+        }
+        if (!field) {  // not grouped in the DOM: the visible field on the same line, closest to the icon
+          const b = el.getBoundingClientRect(), cy = b.top + b.height / 2;
+          let best = 1e9;
+          for (const f of document.querySelectorAll('input:not([type=hidden]),textarea')) {
+            const fr = f.getBoundingClientRect();
+            if (cy < fr.top - 4 || cy > fr.bottom + 4 || !isVisible(f)) continue;
+            const d = Math.max(0, fr.left - b.right, b.left - fr.right);
+            if (d < best) { best = d; field = f; }
+          }
+        }
+        const of = field ? accName(field) || nearbyText(field) || drawnPlaceholder(field) : '';
+        if (of || kind !== 'icon') { name = of ? `${kind} (${of.slice(0, 40)})` : kind; nameFrom = 'nearby'; }
+      }
+    }
     const info = {
       wm_id: id,
       fast,

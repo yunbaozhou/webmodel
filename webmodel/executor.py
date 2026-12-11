@@ -573,6 +573,37 @@ async def extract_list(page, loc=None, value: Any = None) -> list:
     return best.get("items", [])
 
 
+# A clickable row can hold controls with handlers of their own ("I agree to the <Terms>": the row ticks the box, the
+# link opens the terms). A click in the middle of the row may land on the inner control. Returns a point inside
+# the element that belongs to the element itself, or null when the middle is fine / nothing better is found.
+_OWN_POINT_JS = """(el) => {
+  const has = window.__wmHasClick;
+  if (typeof has !== 'function') return null;
+  const r = el.getBoundingClientRect();
+  const foreign = (x, y) => {
+    let t = document.elementFromPoint(r.left + x, r.top + y);
+    if (!t || !el.contains(t)) return true;
+    for (; t && t !== el; t = t.parentElement) if (has(t)) return true;
+    return false;
+  };
+  if (!foreign(r.width / 2, r.height / 2)) return null;
+  const ys = [r.height / 2, r.height / 4, r.height * 3 / 4];
+  const xs = [Math.min(10, r.width / 2), r.width / 8, r.width / 4, r.width * 3 / 4, r.width - Math.min(10, r.width / 2)];
+  for (const y of ys) for (const x of xs) if (!foreign(x, y)) return {x, y};
+  return null;
+}"""
+
+
+async def _own_point(loc, el: dict | None) -> dict | None:
+    if not (el and el.get("custom")):
+        return None
+    try:
+        await loc.scroll_into_view_if_needed(timeout=1000)
+        return await loc.evaluate(_OWN_POINT_JS)
+    except Exception:
+        return None
+
+
 async def do_action(page, step: dict, loc, el: dict | None, *, timeout_ms: int, files: dict) -> Any:
     a, v = step["action"], step.get("value")
     if a in ("click", "dblclick", "check", "uncheck"):
@@ -582,7 +613,7 @@ async def do_action(page, step: dict, loc, el: dict | None, *, timeout_ms: int, 
             if "intercepts pointer events" in str(e):
                 raise  # the engine closes the overlay and retries
     if a == "click":
-        await loc.click(timeout=timeout_ms)
+        await loc.click(timeout=timeout_ms, position=await _own_point(loc, el))
     elif a == "dblclick":
         await loc.dblclick(timeout=timeout_ms)
     elif a == "hover":
