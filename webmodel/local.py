@@ -250,6 +250,14 @@ def start(root: Path, port: int | None, demo_port: int, demo: bool, browser: boo
         print("服務沒有啟動成功。server.log 的最後幾行：\n" + _tail(root / "server.log"), file=sys.stderr)
         stop(root, quiet=True)
         return 1
+    if has_demo:                              # "started" must mean the demo site answers too
+        for _ in range(40):
+            if _port_busy(demo_port):
+                break
+            time.sleep(0.25)
+        else:
+            print(f"   演示站沒有在端口 {demo_port} 上啟動，看 demo.log", file=sys.stderr)
+            has_demo = False
     base = f"http://127.0.0.1:{port}"
     stop_hint = {"nt": r"雙擊 scripts\windows\stop.bat", "darwin": "雙擊 scripts/macos/stop.command"}.get(
         "nt" if os.name == "nt" else sys.platform, "python -m webmodel local stop")
