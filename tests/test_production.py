@@ -744,6 +744,48 @@ def test_stuck_run_is_repaired_by_the_agent():
           and op.get_run(run_id=c["run_id"])["status"] == "cancelled", (r3.get("status"), op.get_run(run_id=c["run_id"])["status"]))
 
 
+# ------------------------------------------------------------------ G. service settings in the console
+def test_service_settings():
+    st = admin.admin("get_settings")
+    item = {x["key"]: x for x in st["items"]}
+    check("G1 an admin sees the settings that can be changed without a restart, grouped, with their limits",
+          {"approval_mode", "auto_explore", "max_sessions_per_user", "on_stuck", "approval_wait_s"} <= set(item)
+          and item["max_sessions_per_user"]["kind"] == "int" and item["on_stuck"]["choices"] == ["pause", "fail"]
+          and not any(x["changed"] for x in st["items"]) and "workers" not in item, sorted(item))
+    bad = [raises(lambda: admin.admin("set_settings", values={"workers": 9}), contains="400"),
+           raises(lambda: admin.admin("set_settings", values={"max_sessions_per_user": 0}), contains="400"),
+           raises(lambda: admin.admin("set_settings", values={"on_stuck": "explode"}), contains="400"),
+           raises(lambda: op.admin("set_settings", values={"auto_explore": False}), contains="403"),
+           raises(lambda: op.admin("get_settings"), contains="403")]
+    check("G2 unknown settings, values out of range and non-admins are refused", all(ok for ok, _ in bad), bad)
+    before = item["max_sessions_per_user"]["value"]
+    who = op._req("GET", "/v1/me")["user"]
+    held = len([x for x in op.list_sessions() if x["owner"] == who])        # a session an earlier check may still hold
+    now = admin.admin("set_settings", values={"max_sessions_per_user": held + 1, "auto_explore": False})
+    a = op.open_session(url=DEMO + "/lab/forms.html")
+    ok, msg = raises(lambda: op.open_session(url=DEMO + "/lab/forms.html"))
+    check("G3 a changed setting is in force for the next request, without a restart",
+          {x["key"] for x in now["items"] if x["changed"]} == {"max_sessions_per_user", "auto_explore"} and ok and "session" in msg.lower(), msg)
+    back = admin.admin("reset_settings", keys=["max_sessions_per_user"])
+    b = op.open_session(url=DEMO + "/lab/forms.html")
+    ev = [e for e in admin.admin("search_audit", event="settings_changed", limit=5)["items"]]
+    check("G4 one setting can be put back to the configuration file's value; changes are audited",
+          next(x for x in back["items"] if x["key"] == "max_sessions_per_user")["value"] == before
+          and [x["key"] for x in back["items"] if x["changed"]] == ["auto_explore"] and len(ev) >= 2, ev[:1])
+    op.close_session(session_id=a["session_id"])
+    op.close_session(session_id=b["session_id"])
+    done = admin.admin("reset_settings")
+    check("G5 all settings can be put back at once", not any(x["changed"] for x in done["items"])
+          and next(x for x in done["items"] if x["key"] == "auto_explore")["value"] is True, [x["key"] for x in done["items"] if x["changed"]])
+    s = op.open_session(url=DEMO + "/lab/forms.html")
+    ls = next(x for x in op.list_sessions() if x["session_id"] == s["session_id"])
+    r = httpx.get(f"{SRV}/v1/sessions/{s['session_id']}/screenshot.jpg", headers={"Authorization": "Bearer " + os.environ["OP_KEY"]})
+    check("G6 the live view gets what it needs: when the session was opened, where its steps are, where the window is on the page",
+          abs(ls["opened"] - time.time()) < 30 and ls["history_id"] and r.status_code == 200
+          and len(r.headers.get("x-wm-scroll", "").split(",")) == 3, (ls, dict(r.headers)))
+    op.close_session(session_id=s["session_id"])
+
+
 # ------------------------------------------------------------------ F. finding and deleting records
 def test_filters_visibility_and_deletion():
     host = DEMO.split("://")[1]
@@ -1088,7 +1130,8 @@ if __name__ == "__main__":
                test_approval_hardening, test_guard_redirects, test_network_policy_runtime, test_session_history,
                test_workflow_versions_and_runs, test_data_extraction,
                test_real_world_patterns, test_mobile_web_app, test_agent_keys_and_owner_approval, test_auto_explore,
-               test_stuck_run_is_repaired_by_the_agent, test_filters_visibility_and_deletion):
+               test_stuck_run_is_repaired_by_the_agent, test_filters_visibility_and_deletion,
+               test_service_settings):
         print(f"--- {fn.__name__}")
         try:
             fn()

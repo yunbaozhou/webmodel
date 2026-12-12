@@ -211,7 +211,8 @@ class SessionsMixin:
                 continue
             out.append({"session_id": s.id, "owner": s.owner.name, "url": s.page.url, "page_id": s.page_id,
                         "status": s.status, "steps_recorded": len(s.history), "run_id": s.run_id,
-                        "idle_s": int(time.time() - s.last_used),
+                        "idle_s": int(time.time() - s.last_used), "opened": s.created,
+                        "history_id": s.hist_id or s.paused_run,       # where this session's steps are recorded
                         "can_take_over": p.role == "admin" or (not p.is_agent and s.owner.owner == p.user_id)})
         return out
 
@@ -420,6 +421,8 @@ class SessionsMixin:
                 await pg.mouse.wheel(dx, dy)
             else:
                 await pg.mouse.wheel(0, float(y or 600))
+        elif op == "scroll_to":       # the console's scrollbar: y = where the top of the window should be, in page pixels
+            await pg.evaluate("y => window.scrollTo(0, y)", float(y or 0))
         elif op == "back":
             await pg.go_back(wait_until="domcontentloaded")
         elif op == "reload":
@@ -430,7 +433,7 @@ class SessionsMixin:
         elif op == "done":
             s.status = "active"
         else:
-            raise ValueError("op: click|type|key|scroll|goto|back|reload|done")
+            raise ValueError("op: click|type|key|scroll|scroll_to|goto|back|reload|done")
         await A.settle(pg, 150, 2000, 40)
         self._audit(p, "remote_control", {"op": op, "x": x, "y": y, "text": "***" if op == "type" else text}, sid, s.run_id)
         # a person acted in the agent's session: the session's owner sees that in the history too

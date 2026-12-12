@@ -221,7 +221,13 @@ def build_app(host: str = "127.0.0.1"):
     async def screenshot_jpg(session_id: str, quality: int = 60):
         s = eng._owned(S.current(), session_id)
         data = await s.page.screenshot(type="jpeg", quality=max(20, min(quality, 90)))
-        return Response(data, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+        headers = {"Cache-Control": "no-store"}
+        try:    # where the window is on the page, so that the console can draw a scrollbar for it
+            pos = await s.page.evaluate("() => [Math.round(scrollY), document.documentElement.scrollHeight, innerHeight]")
+            headers["X-Wm-Scroll"] = ",".join(str(int(v)) for v in pos)
+        except Exception:  # noqa: BLE001
+            pass
+        return Response(data, media_type="image/jpeg", headers=headers)
 
     @app.get("/v1/runs/{run_id}/steps/{i}/shot.jpg", tags=["files"])
     async def run_step_shot(run_id: str, i: int):

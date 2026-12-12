@@ -24,8 +24,8 @@ function NetworkPolicy() {
   };
   const reset = () => confirmDo(t("放棄在管理台保存的設置，恢復為啟動時的配置？"), async () => { await admin("reset_network_policy"); setF(null); reload(); toast(t("已恢復為啟動配置")); });
   return (
-    <Panel title={t("允許訪問的網站")}>
-      <div className="col" data-network-policy>
+    <Panel title={t("允許訪問的網站")} hint={t("決定 agent 的會話能打開哪些地址。保存後立即生效，已經打開的會話也一樣。webmodel 自己的後台地址始終不能從會話裡打開。")}>
+      <div className="col measure" data-network-policy>
         <label className="choice"><input type="radio" name="np" checked={v.scope === "all"} onChange={() => setF({ ...v, scope: "all" })} />
           <span><b>{t("不限制")}</b><span className="muted"> · {t("所有地址都可以訪問，包括內網和本機")}</span></span></label>
         <label className="choice"><input type="radio" name="np" checked={v.scope === "public"} onChange={() => setF({ ...v, scope: "public" })} />
@@ -63,24 +63,92 @@ function NetworkPolicy() {
   );
 }
 
+// What each setting is called and, in one line, what it does. Order = order on the page.
+const GROUPS: [string, string][] = [["approvals", "審批"], ["runs", "腳本與步驟"], ["explore", "頁面探索"], ["capacity", "容量與保留"]];
+const META: Record<string, { label: string; desc?: string; unit?: string; names?: Record<string, string> }> = {
+  approval_mode: { label: "默認審批策略", desc: "沒有自己設置審批策略的用戶用這個", names: { off: "全部放行", risky: "只審高風險操作", writes: "所有寫入都審" } },
+  admin_approves: { label: "管理員可以代批", desc: "agent 的主人不在時，管理員也能批准或拒絕" },
+  approval_wait_s: { label: "調用內等待審批", desc: "期間批准，agent 直接繼續，不用人通知", unit: "秒" },
+  approval_ttl_s: { label: "審批有效期", desc: "批准後多久內可以使用", unit: "秒" },
+  approval_bind: { label: "審批綁定表單內容", desc: "批准後表單內容變了要重新審批", names: { form: "綁定", off: "不綁定" } },
+  on_stuck: { label: "腳本某一步失敗時", desc: "交給 agent 判斷後繼續，或直接記為失敗", names: { pause: "暫停，交給 agent", fail: "直接失敗" } },
+  agent_wait_s: { label: "等 agent 接手", desc: "暫停的運行超過這個時間沒人接手就記為失敗", unit: "秒" },
+  heal_mode: { label: "元素定位自動修復", desc: "頁面改版後按備用方式找到元素", names: { safe: "只修復讀取和輸入步驟", auto: "全部自動修復", off: "關閉" } },
+  step_timeout_ms: { label: "單步超時", unit: "毫秒" },
+  fast_settle_ms: { label: "步驟間最短等待", desc: "頁面沒有動靜時只等這麼久；0 表示總是等滿", unit: "毫秒" },
+  step_shots: { label: "逐步截圖", desc: "回看時每一步的畫面", names: { all: "會話和運行都截", runs: "只截工作流運行", off: "關閉" } },
+  trace_mode: { label: "錄製 Trace", desc: "排查問題時下載", names: { on_failure: "失敗時保留", always: "總是保留", off: "關閉" } },
+  auto_explore: { label: "首次打開時自動探索頁面", desc: "後台點開選項卡、下拉框、彈窗，記下隱藏的控件" },
+  explore_budget_s: { label: "單次探索時間上限", desc: "沒探索完的下次繼續", unit: "秒" },
+  max_sessions: { label: "同時打開的會話上限", unit: "個" },
+  max_sessions_per_user: { label: "每個用戶的會話上限", unit: "個" },
+  idle_timeout: { label: "會話空閒多久後關閉", unit: "秒" },
+  rate_limit_per_min: { label: "每個 key 每分鐘請求數", unit: "次" },
+  retention_days: { label: "運行記錄和截圖保留", unit: "天" },
+  audit_retention_days: { label: "審計日誌保留", unit: "天" },
+};
+
+function Settings() {
+  useLang();
+  const { data, error, reload } = useAsync<any>(() => admin("get_settings"), []);
+  const [edit, setEdit] = useState<Record<string, any>>({});
+  const [busy, setBusy] = useState(false);
+  if (!data) return <Panel title={t("服務設置")}><Loading error={error} /></Panel>;
+  const items: any[] = data.items;
+  const val = (it: any) => (it.key in edit ? edit[it.key] : it.value);
+  const dirty = Object.keys(edit).filter((k) => edit[k] !== items.find((i) => i.key === k)?.value);
+  const set = (k: string, v: any) => setEdit((e) => ({ ...e, [k]: v }));
+  const save = async () => {
+    setBusy(true);
+    try {
+      await admin("set_settings", { values: Object.fromEntries(dirty.map((k) => [k, edit[k]])) });
+      setEdit({}); reload(true); toast(t("已保存，立即生效（不用重啟）"));
+    } catch (e: any) { toast(e?.message || String(e), true); } finally { setBusy(false); }
+  };
+  return (
+    <Panel title={t("服務設置")} hint={t("這裡的修改立即生效，不用重啟，並記入審計日誌。帶圓點的項已經和配置文件不同，可以單獨恢復。")} flush>
+      <div data-settings>
+        {GROUPS.map(([g, name]) => (
+          <div className="set-group" key={g}>
+            <h3>{t(name)}</h3>
+            {items.filter((it) => it.group === g && META[it.key]).map((it) => {
+              const m = META[it.key];
+              return (
+                <div className="set-row" key={it.key} data-setting={it.key}>
+                  <div className="what"><span>{t(m.label)}</span>{m.desc && <small>{t(m.desc)}</small>}</div>
+                  <div className="ctl" title={it.env}>
+                    {it.changed && !(it.key in edit) && <Btn sm kind="ghost" title={`${t("恢復為配置文件的值")}：${String(m.names?.[it.startup] ? t(m.names[it.startup]) : it.startup)}`}
+                      onClick={async () => { await admin("reset_settings", { keys: [it.key] }); reload(true); }}><span className="dot" />{t("恢復")}</Btn>}
+                    {it.kind === "bool" ? <button type="button" role="switch" className="switch" aria-checked={!!val(it)} aria-label={t(m.label)} onClick={() => set(it.key, !val(it))} />
+                      : it.kind === "choice" ? <select value={val(it)} aria-label={t(m.label)} onChange={(e) => set(it.key, e.target.value)}>{it.choices.map((c: string) => <option key={c} value={c}>{t(m.names?.[c] || c)}</option>)}</select>
+                      : <><input type="number" value={val(it)} min={it.min} max={it.max} aria-label={t(m.label)} onChange={(e) => set(it.key, e.target.value === "" ? "" : Number(e.target.value))} /><span className="unit">{t(m.unit || "")}</span></>}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        ))}
+        {dirty.length > 0 && (
+          <div className="save-bar">
+            <Btn kind="primary" disabled={busy || dirty.some((k) => edit[k] === "")} onClick={save}>{t("保存")}（{dirty.length}）</Btn>
+            <Btn kind="ghost" onClick={() => setEdit({})}>{t("放棄修改")}</Btn>
+          </div>
+        )}
+      </div>
+    </Panel>
+  );
+}
+
 export function SystemView({ me }: { me: Me }) {
   useLang();
   const { data: s, error } = useAsync<any>(() => admin("system_info"), []);
   if (!s) return <Loading error={error} />;
   const st = s.settings;
   const yes = (b: boolean) => (b ? t("是") : t("否"));
-  const rows: [string, any, string?][] = [
-    [t("審批模式"), { off: t("不審批"), risky: t("高風險操作需要審批"), writes: t("所有提交類操作需要審批") }[st.approval_mode as string] || st.approval_mode, "WM_APPROVAL_MODE"],
-    [t("審批綁定表單內容"), yes(st.approval_bind === "form"), "WM_APPROVAL_BIND"],
-    [t("審批有效期"), fmtDur(st.approval_ttl_s), "WM_APPROVAL_TTL"],
-    [t("自動修復定位"), { safe: t("只讀和輸入步驟自動修復，寫操作要審批"), auto: t("全部自動"), off: t("關閉") }[st.heal_mode as string] || st.heal_mode, "WM_HEAL_MODE"],
-    [t("並發會話上限"), `${st.max_sessions}（${t("每用戶")} ${st.max_sessions_per_user}）`, "WM_MAX_SESSIONS"],
+  const fixed: [string, any, string][] = [
     [t("工作流並發數"), st.workers, "WM_WORKERS"],
-    [t("運行記錄保留"), `${st.retention_days} ${t("天")}`, "WM_RETENTION_DAYS"],
-    [t("審計日誌保留"), `${st.audit_retention_days} ${t("天")}`, "WM_AUDIT_RETENTION_DAYS"],
-    [t("逐步截圖"), { runs: t("工作流運行的每一步"), all: t("全部"), off: t("關閉") }[st.step_shots as string] || st.step_shots, "WM_STEP_SHOTS"],
     [t("Webhook 通知"), yes(st.webhook), "WM_WEBHOOK_URL"],
-    [t("服務端大模型（instruct、輔助修復）"), yes(st.server_llm)],
+    [t("服務端大模型（instruct、輔助修復）"), yes(st.server_llm), "WM_LLM_*"],
   ];
   return (
     <div className="page">
@@ -91,10 +159,10 @@ export function SystemView({ me }: { me: Me }) {
         <div className="panel stat"><span className="label">{t("已執行的步驟")}</span><span className="value">{s.counters.steps || 0}</span><span className="hint">{t("自動修復")} {s.counters.heals || 0}　{t("限流")} {s.counters.rate_limited || 0}</span></div>
       </div>
       {me.role === "admin" && <NetworkPolicy />}
-      <Panel title={t("其他配置")} flush>
-        <table><tbody>{rows.map(([k, v, env]) => <tr key={k}><td style={{ width: "32%" }}>{k}</td><td className="break">{String(v)}</td><td className="actions faint mono">{env}</td></tr>)}</tbody></table>
+      {me.role === "admin" && <Settings />}
+      <Panel title={t("啟動時固定的配置")} hint={t("這幾項在服務啟動時讀取，要在配置文件裡改（本機是 config.env，服務器是 docker-compose 的 .env），改後重啟生效。")} flush>
+        <table><tbody>{fixed.map(([k, v, env]) => <tr key={k}><td style={{ width: "40%" }}>{k}</td><td className="break">{String(v)}</td><td className="actions faint mono">{env}</td></tr>)}</tbody></table>
       </Panel>
-      <p className="faint" style={{ fontSize: 12 }}>{t("以上配置通過環境變量設置（本機在 config.env，服務器在 docker-compose 的 .env），修改後重啟服務生效。完整說明見 OPERATIONS.md。")}</p>
       <Panel title={t("數據量")} flush>
         <table><tbody><tr>{Object.entries(s.totals).map(([k, v]) => <td key={k}><div className="muted">{t({ runs: "運行", approvals: "審批", workflows: "工作流", pages: "頁面模型", users: "用戶", schedules: "定時任務", audit: "審計記錄", secrets: "密鑰" }[k] || k)}</div><b className="num">{String(v)}</b></td>)}</tr></tbody></table>
       </Panel>

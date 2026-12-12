@@ -160,17 +160,25 @@ def main():
         line = next(l for l in op.observe(session_id=sid)["model"].splitlines() if '"关键词"' in l)
         check("C11b after a click on the picture the keyboard types into the page: no text box in between",
               "显示器abc" in line and page.locator(".live.keys").count() == 1 and page.locator("[data-live] form input").count() == 1, line)
+        page.wait_for_selector("[data-progress] .mini-step")
+        clock = page.locator("[data-elapsed]").first.inner_text()
+        page.wait_for_timeout(1300)
+        check("C11c the session page shows the steps so far and a running clock, and the picture uses the width there is",
+              page.locator("[data-progress] .mini-step").count() >= 2 and page.locator("[data-elapsed]").first.inner_text() != clock
+              and bb["width"] > 700 and "總耗時" in page.locator(".bench-head").inner_text(), (clock, bb["width"]))
         shot(page, "05-session-live")
-        img.hover()
-        page.mouse.wheel(0, 300)
-        page.locator("[data-live] .live-bar .btn").last.click()
-        page.wait_for_timeout(700)
-        big = page.locator(".live img").bounding_box()
-        check("C11c the picture can be scrolled with the wheel and opened full-screen",
-              page.evaluate("() => !!document.fullscreenElement || !!document.querySelector('.live.full')") and big["width"] > bb["width"], big)
-        shot(page, "05b-session-full")
-        page.evaluate("() => document.fullscreenElement && document.exitFullscreen()")
-        page.locator("[data-live] .live-bar .btn").last.click() if page.locator(".live.full").count() else None
+        with page.expect_popup() as pop_info:
+            page.locator(".bench-head .btn", has_text="新窗口").click()
+        pop = pop_info.value
+        pop.wait_for_selector("[data-bench] .live img", timeout=15000)
+        pop.wait_for_selector("[data-progress] .mini-step")
+        check("C11d 'new window' opens the session alone: the page and its progress, without the console around it",
+              pop.locator("nav").count() == 0 and pop.locator("header.top").count() == 0 and pop.locator("[data-elapsed]").count() >= 1
+              and pop.locator(".live img").bounding_box()["width"] > 0, pop.url)
+        pop.set_viewport_size({"width": 1560, "height": 980})
+        pop.wait_for_timeout(500)
+        shot(pop, "05b-session-window")
+        pop.close()
         op.close_session(session_id=sid)
 
         # ---- session history: what agents did in sessions that are gone
@@ -315,6 +323,19 @@ def main():
         pol = admin.admin("get_network_policy")
         check("C28 the console setting can be dropped to return to the startup configuration",
               pol["source"] == "startup" and pol["scope"] == "listed" and np.locator("input[type=radio]").nth(2).is_checked(), pol)
+        # ---- service settings an admin changes in the console
+        go(page, "system", "[data-settings] [data-setting=auto_explore]")
+        page.locator("[data-setting=auto_explore] .switch").click()
+        page.locator("[data-setting=approval_wait_s] input").fill("30")
+        page.locator("[data-settings] .save-bar .btn.primary").click()
+        page.wait_for_timeout(700)
+        got = {x["key"]: x for x in admin.admin("get_settings")["items"]}
+        shot(page, "13c-system-settings")
+        check("C38 service settings are changed in the console and are in force without a restart",
+              got["auto_explore"]["value"] is False and got["approval_wait_s"]["value"] == 30 and got["auto_explore"]["changed"]
+              and page.locator("[data-settings] .save-bar").count() == 0 and page.locator("[data-setting=auto_explore] .dot").count() == 1, got["auto_explore"])
+        admin.admin("reset_settings")
+
         # ---- my agents: a key for an agent, and what it may do without asking
         go(page, "agents", "[data-approval-policy]")
         page.locator("form input").first.fill("報銷助手")

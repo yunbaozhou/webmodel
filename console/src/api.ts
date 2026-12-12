@@ -55,6 +55,13 @@ export async function blobUrl(path: string): Promise<string> {
   return URL.createObjectURL(await r.blob());
 }
 
+// A live picture of a session, with where its window is on the page ("y,pageHeight,windowHeight" in page pixels).
+export async function shotOf(path: string): Promise<{ url: string; scroll: [number, number, number] | null }> {
+  const r = await request(path);
+  const p = (r.headers.get("X-Wm-Scroll") || "").split(",").map(Number);
+  return { url: URL.createObjectURL(await r.blob()), scroll: p.length === 3 && p.every((n) => Number.isFinite(n)) ? [p[0], p[1], p[2]] : null };
+}
+
 export async function download(path: string, filename: string) {
   const url = await blobUrl(path);
   const a = document.createElement("a");
