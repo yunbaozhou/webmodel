@@ -83,8 +83,13 @@ def show_server_errors(log: Path, blocks: int = 3, lines: int = 45) -> None:
     if not starts:
         say("(no exception in the service log)")
     for i in starts:
+        end = next((k for k in range(i + 1, min(len(text), i + 400)) if text[k][:1] not in (" ", "")), len(text) - 1)
+        block = text[i:end + 1]
+        # the frames inside this project say where it happened; the library frames around them are noise
+        own = [k for k, line in enumerate(block) if "site-packages" not in line and line.lstrip().startswith("File ")]
+        keep = sorted({0, len(block) - 1} | {k for o in own for k in (o, o + 1)})
         say(f"-- service log, line {i + 1}:")
-        say("\n".join(text[max(0, i - 2): i + lines]))
+        say("\n".join([*text[max(0, i - 2): i], *(block[k] for k in keep if k < len(block))][:lines]))
 
 
 def main() -> int:
