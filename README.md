@@ -103,7 +103,7 @@ webmodel/                Python 包（依賴方向自上而下，沒有循環依
     registry.py            兩張清單、誰能調什麼、JSON Schema、統一分發
   engine/                引擎：一個 Engine 對象，按職責分文件
     core.py                構造、啟停、後台維護
-    sessions.py actions.py approvals.py data.py pages.py workflows.py runs.py history.py admin.py
+    sessions.py actions.py approvals.py accounts.py data.py pages.py workflows.py runs.py history.py admin.py
   executor.py            單步：定位 → 打開隱藏狀態 → 關彈窗 → 修復 → 動作 → 後置條件
   analyzer.py locators.py extract.js   頁面建模：提取、探索（攔截寫請求）、定位器
   planner.py llm.py codegen.py runner.py kb.py   自然語言規劃、腳本生成、離線工具

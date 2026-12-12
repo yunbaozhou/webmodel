@@ -59,6 +59,8 @@ class Settings:
     approval_mode: str = field(default_factory=lambda: os.environ.get("WM_APPROVAL_MODE", "risky"))  # off|risky|writes
     heal_mode: str = field(default_factory=lambda: os.environ.get("WM_HEAL_MODE", "safe"))  # auto|safe|off
     dialog_policy: str = field(default_factory=lambda: os.environ.get("WM_DIALOG_POLICY", "dismiss"))  # dismiss|accept
+    # 1: an admin may also decide approvals addressed to another user (cover for absence). 0: only the owner decides.
+    admin_approves: bool = field(default_factory=lambda: _b("WM_ADMIN_APPROVES", True))
     approval_ttl_s: int = field(default_factory=lambda: _i("WM_APPROVAL_TTL", 3600))
     approval_bind: str = field(default_factory=lambda: os.environ.get("WM_APPROVAL_BIND", "form").lower())  # form|off
     risky_words: str = field(default_factory=lambda: os.environ.get("WM_RISKY_WORDS", ""))  # extra regex alternatives
@@ -71,6 +73,13 @@ class Settings:
     audit_retention_days: int = field(default_factory=lambda: _i("WM_AUDIT_RETENTION_DAYS", 180))
     misfire_grace_s: int = field(default_factory=lambda: _i("WM_MISFIRE_GRACE", 300))
     # a picture of the page after each step: off | runs (workflow runs only) | all (also ad-hoc sessions: session history)
+    # 1: the first time an agent opens a page, the service explores it in the background (opens tabs, dropdowns,
+    # dialogs in a separate tab, never sending writes) so that every control is in the page model from then on.
+    auto_explore: bool = field(default_factory=lambda: _b("WM_AUTO_EXPLORE", True))
+    explore_budget_s: int = field(default_factory=lambda: _i("WM_EXPLORE_BUDGET", 25))
+    # Waiting between steps. A page at rest is done after fast_settle_ms; one that is changing gets the full quiet
+    # period after its last change. Workflow runs use the shorter pair. 0 = always wait the full quiet period.
+    fast_settle_ms: int = field(default_factory=lambda: _i("WM_FAST_SETTLE_MS", 60))
     step_shots: str = field(default_factory=lambda: os.environ.get("WM_STEP_SHOTS", "all").lower())
     net_capture: bool = field(default_factory=lambda: _b("WM_NET_CAPTURE", True))     # keep recent JSON API responses per session
     net_capture_kb: int = field(default_factory=lambda: _i("WM_NET_CAPTURE_KB", 512))  # max size of one captured body

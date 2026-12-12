@@ -37,6 +37,9 @@ export function RunDetail({ id, me }: { id: string; me: Me }) {
   }, [playing, steps.length]);
   if (!run) return <Loading error={error} />;
   const cur = steps[sel];
+  // a step that only read the page (extract a table, read a text) has no picture of its own: the page still looks
+  // the way the last step that could change it left it
+  const pic = cur?.shot ? cur : steps.slice(0, sel).reverse().find((x: any) => x.shot);
   const isSession = run.kind === "session";
   const paused = !isSession && ["needs_approval", "needs_human"].includes(run.status);
   const live = !isSession && (["queued", "running"].includes(run.status) || paused);
@@ -105,7 +108,8 @@ export function RunDetail({ id, me }: { id: string; me: Me }) {
             </div>
           )}>
             <div className="col gap16">
-              <div className="shot-frame"><AuthImg src={cur?.shot ? `/v1/runs/${id}/steps/${cur.i}/shot.jpg` : null} alt={t("這一步之後的頁面截圖")} /></div>
+              <div className="shot-frame"><AuthImg src={pic ? `/v1/runs/${id}/steps/${pic.i}/shot.jpg` : null} alt={t("這一步之後的頁面截圖")} /></div>
+              {cur && pic && pic !== cur && <span className="faint" style={{ fontSize: 12 }}>{t("這一步只讀取頁面，畫面與上一步相同。")}</span>}
               {cur && (
                 <dl className="kv">
                   <dt>{t("動作")}</dt><dd><b>{cur.action}</b> {cur.name} {cur.element && <span className="faint mono">{cur.element}</span>}</dd>

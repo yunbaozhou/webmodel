@@ -10,8 +10,20 @@ from .util import new_id
 class ApprovalsMixin:
     """Approval requests and their decisions."""
 
-    def search_approvals(self, tenant: str, status: str | None = None, limit: int = 50, offset: int = 0) -> dict:
+    @staticmethod
+    def _visible(see: dict | None) -> tuple[str, list]:
+        """see=None: everything of the tenant. Otherwise {'owner': user id, 'labels': requester labels}:
+        approvals addressed to that person, or asked for by one of those keys."""
+        if see is None:
+            return "", []
+        labels = list(see.get("labels") or [])
+        return (f" AND (owner=? OR user IN ({','.join('?' * len(labels)) or 'NULL'}))", [see.get("owner")] + labels)
+
+    def search_approvals(self, tenant: str, status: str | None = None, limit: int = 50, offset: int = 0,
+                         see: dict | None = None) -> dict:
         where, args = "tenant=?", [tenant]
+        vis, vargs = self._visible(see)
+        where, args = where + vis, args + vargs
         if status == "decided":
             where += " AND status!='pending'"
         elif status:
@@ -19,7 +31,7 @@ class ApprovalsMixin:
             args.append(status)
         total = self.q(f"SELECT COUNT(*) c FROM approvals WHERE {where}", tuple(args))[0]["c"]
         out = []
-        for r in self.q("SELECT id,user,session_id,run_id,page_id,url,step,element,reason,status,decided_by,decided,note,created,"
+        for r in self.q("SELECT id,user,owner,session_id,run_id,page_id,url,step,element,reason,status,decided_by,decided,note,created,"
                         f"shot IS NOT NULL AS has_shot FROM approvals WHERE {where} ORDER BY created DESC LIMIT ? OFFSET ?",
                         tuple(args) + (limit, offset)):
             d = dict(r)
@@ -58,9 +70,11 @@ class ApprovalsMixin:
         return self.x("UPDATE approvals SET status='expired', decided=? WHERE tenant=? AND session_id=? "
                       "AND status IN ('pending','approved')", (time.time(), tenant, session_id))
 
-    def list_approvals(self, tenant: str, status: str | None = "pending", limit: int = 100) -> list[dict]:
-        sql = "SELECT id,user,session_id,run_id,page_id,url,step,element,reason,status,decided_by,created FROM approvals WHERE tenant=?"
+    def list_approvals(self, tenant: str, status: str | None = "pending", limit: int = 100, see: dict | None = None) -> list[dict]:
+        sql = "SELECT id,user,owner,session_id,run_id,page_id,url,step,element,reason,status,decided_by,created FROM approvals WHERE tenant=?"
         args: tuple = (tenant,)
+        vis, vargs = self._visible(see)
+        sql, args = sql + vis, args + tuple(vargs)
         if status:
             sql += " AND status=?"
             args += (status,)

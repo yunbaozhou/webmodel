@@ -8,7 +8,6 @@ import time
 from typing import Any
 from urllib.parse import urlsplit
 
-from .. import analyzer as A
 from .. import executor as X
 from .. import kb as K
 from .. import llm
@@ -88,6 +87,8 @@ class ActionsMixin:
             except Exception:
                 chunk = False
         await self._sync(s)
+        if s.status in ("needs_approval", "approved", "rejected"):
+            s.status = "active"     # the agent is moving again; a step that needs approval sets it anew
         hist_base, hist_vals = s.hist_n, {}
         s.hist_n += len(steps)      # reserve the step numbers of this call (a take-over may add entries meanwhile)
 
@@ -185,7 +186,10 @@ class ActionsMixin:
                 if S.risky_regex().search(await X.focus_context(s.page)):
                     risk = "risky"
             rec["risk"] = risk
-            if S.needs_approval(risk) and not trusted:
+            mode = self.approval_mode_for(s.owner, s.page.url)
+            if risk == "risky" and mode == "off":
+                rec["auto_approved"] = True      # the owner's policy lets it through; the audit log shows that it did
+            if S.needs_approval(risk, mode) and not trusted:
                 changed = ""
                 if approval and self._approval_matches(approval, s, step):
                     if await self._approval_still_valid(approval, s):
@@ -240,7 +244,7 @@ class ActionsMixin:
                                     (f"the site refused this browser ({blocked!r}): its bot protection does not allow "
                                      "automated access; do not retry or work around it" if blocked else
                                      f"the site answered HTTP {s.nav_status} for {str(step.get('value'))[:120]}"), rec)
-                    await A.settle(s.page, 200, 3000)
+                    await self._settle(s)
                     if step.get("expect"):
                         ok_exp, why = await X.check_condition(s.page, kb, step["expect"], int(step.get("expect_timeout_ms", tout)))
                         if not ok_exp:
@@ -266,7 +270,8 @@ class ActionsMixin:
             rec["ms"] = int((time.monotonic() - t_step) * 1000)
             if s.writes:
                 rec["requests"] = list(dict.fromkeys(s.writes))[:8]  # what this step sent to servers (audit trail)
-            await snap(rec, i)
+            if err is not None or step["action"] not in X.READ_ONLY:
+                await snap(rec, i)      # a step that only read the page left it as the previous picture shows it
             if err is not None:
                 if err.kind == "needs_approval":  # heal needs confirmation
                     pending = await self._request_approval(s, {**step, "heal_candidate": rec.get("heal_candidate")}, el, i,
@@ -319,6 +324,8 @@ class ActionsMixin:
             rec["status"] = "ok"
             results.append(self._clean(s, rec))
             self.metrics.inc("steps", status="ok", action=step["action"])
+            if step["action"] == "click" and eid:
+                s.last_trigger = (s.page_id, eid)      # if this click reveals new controls, _sync files them under it
             rec_page = s.page_id if not rec.get("page_before") else rec["page_before"]
             self._record(s, step, raw_value, el, secret_field, kb, {**rec, "page_before": rec_page, "url_before": url_before})
             self._audit(p, "step", self._clean(s, {**rec, "page": s.page_id,

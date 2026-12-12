@@ -6,7 +6,8 @@ from dataclasses import dataclass
 
 from ..config import settings
 
-ROLE_RANK = {"viewer": 0, "operator": 1, "admin": 2}
+# An agent key does an operator's work for the person who owns it; it can never approve or change settings.
+ROLE_RANK = {"viewer": 0, "agent": 1, "operator": 1, "admin": 2}
 
 
 @dataclass(frozen=True)
@@ -15,10 +16,24 @@ class Principal:
     name: str
     tenant: str
     role: str
+    owner: str | None = None        # agent keys: the user id of the person this agent works for
 
     def require(self, role: str):
         if ROLE_RANK.get(self.role, -1) < ROLE_RANK[role]:
             raise PermissionError(f"requires role {role}; you are {self.role}")
+
+    @property
+    def is_agent(self) -> bool:
+        return self.role == "agent"
+
+    @property
+    def account(self) -> str:
+        """The person behind this key: the owner for an agent key, the user itself otherwise."""
+        return self.owner or self.user_id
+
+    def require_person(self, what: str = "this"):
+        if self.is_agent:
+            raise PermissionError(f"an agent key cannot do {what}; its owner does it in the console")
 
     @property
     def label(self) -> str:
@@ -54,7 +69,7 @@ def authenticate(db, authorization: str | None) -> Principal | None:
             return Principal("legacy", "api-token", "default", "admin")
         u = db.user_by_key(key)
         if u:
-            return Principal(u["id"], u["name"], u["tenant"], u["role"])
+            return Principal(u["id"], u["name"], u["tenant"], u["role"], u.get("owner"))
         return None
     if s.dev_mode and not s.legacy_token and db.count_users() == 0:
         return LOCAL_ADMIN  # explicit dev mode only

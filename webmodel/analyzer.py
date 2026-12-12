@@ -20,6 +20,7 @@ import os
 import re
 import sys
 import time as _time
+import weakref
 from collections import Counter
 from pathlib import Path
 from typing import Any
@@ -33,7 +34,8 @@ MAX_ELEMENTS = int(os.environ.get("WM_MAX_ELEMENTS", "400"))
 
 DANGEROUS = re.compile(
     r"(删除|刪除|delete|remove|支付|付款|\bpay\b|购买|購買|\bbuy\b|purchase|提交|submit|确认|確認|confirm|"
-    r"logout|log out|退出|登出|sign out|发送|發送|\bsend\b|下单|下單|\border\b|注销|註銷|reset|重置|退款|refund)",
+    r"logout|log out|退出|登出|sign out|发送|發送|\bsend\b|下单|下單|\border\b|注销|註銷|reset|重置|退款|refund|"
+    r"验证码|驗證碼|verification code|\bsms\b|同意|agree|授权|授權|authorize)",
     re.I,
 )
 
@@ -95,8 +97,24 @@ async def launch(pw, headless: bool = True, proxy: str | None = None):
     return await pw.chromium.launch(**kw)
 
 
-_STABLE_JS = """([quiet, max]) => new Promise(resolve => {
-  let last = performance.now(); const start = last;
+_STABLE_JS = """([quiet, max, fast]) => new Promise(resolve => {
+  const start = performance.now();
+  const act = window.__wmActivity;
+  if (fast && typeof act === 'function') {
+    // The page hook knows when the DOM last changed and how many requests are in flight. A page where nothing has
+    // happened for a second and nothing starts within `fast` ms is done; one that is doing something gets the
+    // full quiet period after its last change, and is not done while a request is still out.
+    const a0 = act();
+    let need = (a0.busy || a0.idle < 1000) ? quiet : fast;
+    const tick = () => {
+      const now = performance.now(), a = act(), el = now - start;
+      if (a.busy || a.idle < el) need = quiet;
+      if ((el >= fast && !a.busy && a.idle >= need) || el >= max) resolve(el);
+      else setTimeout(tick, 15);
+    };
+    return setTimeout(tick, Math.min(fast, 15));
+  }
+  let last = start;
   const obs = new MutationObserver(() => { last = performance.now(); });
   obs.observe(document, {subtree: true, childList: true, attributes: true, characterData: true});
   const tick = () => {
@@ -113,7 +131,7 @@ _STABLE_JS = """([quiet, max]) => new Promise(resolve => {
 # attribute, no role and, on mobile sites, no pointer cursor, so nothing in the DOM says "this can be clicked".
 # The hook remembers which elements were given a click listener; extract.js asks it. It changes nothing for the
 # page: the original function is called through a Proxy with the same arguments.
-CLICK_HOOK_JS = """(() => {
+PAGE_HOOK_JS = """(() => {
   if (window.__wmHasClick) return;
   const marked = new WeakSet();
   const orig = EventTarget.prototype.addEventListener;
@@ -124,12 +142,46 @@ CLICK_HOOK_JS = """(() => {
     }
   });
   Object.defineProperty(window, '__wmHasClick', {value: (el) => marked.has(el), enumerable: false});
+
+  // When did this page last do something? settle() asks, so that a page at rest costs a few tens of milliseconds
+  // per step instead of a fixed wait. DOM changes and fetch / XMLHttpRequest calls count; a request that has been
+  // out for more than 5 s is a long poll and no longer counts as "busy".
+  let last = performance.now();
+  const out = new Map();
+  let seq = 0;
+  const bump = () => { last = performance.now(); };
+  const begin = () => { const id = ++seq; out.set(id, performance.now()); bump(); return () => { out.delete(id); bump(); }; };
+  try { new MutationObserver(bump).observe(document, {subtree: true, childList: true, attributes: true, characterData: true}); } catch (e) {}
+  if (typeof window.fetch === 'function') {
+    window.fetch = new Proxy(window.fetch, {
+      apply(target, self, args) {
+        const end = begin();
+        const p = Reflect.apply(target, self, args);
+        try { p.then(end, end); } catch (e) { end(); }
+        return p;
+      }
+    });
+  }
+  if (window.XMLHttpRequest) {
+    XMLHttpRequest.prototype.send = new Proxy(XMLHttpRequest.prototype.send, {
+      apply(target, self, args) {
+        try { self.addEventListener('loadend', begin(), {once: true}); } catch (e) {}
+        return Reflect.apply(target, self, args);
+      }
+    });
+  }
+  Object.defineProperty(window, '__wmActivity', {enumerable: false, value: () => {
+    const now = performance.now();
+    let busy = 0;
+    for (const t of out.values()) if (now - t < 5000) busy++;
+    return {idle: now - last, busy};
+  }});
 })()"""
 
 
 async def prepare_context(ctx) -> None:
     """What every browser context needs before its first page loads."""
-    await ctx.add_init_script(CLICK_HOOK_JS)
+    await ctx.add_init_script(PAGE_HOOK_JS)
 
 
 _HAS_CONTROLS_JS = """() => !!document.querySelector(
@@ -168,15 +220,16 @@ async def settle_rendered(page: Page, net_ms: int = 6000, render_ms: int = 3000)
     await settle(page, 250, 2000)
 
 
-async def settle(page: Page, quiet_ms: int = 250, max_ms: int = 3000):
+async def settle(page: Page, quiet_ms: int = 250, max_ms: int = 3000, fast_ms: int = 0):
     """Wait until the DOM stops changing for quiet_ms (bounded by max_ms).
-    Network-idle is not used: long-polling / websocket pages never become idle."""
+    fast_ms > 0: a page that has been at rest (no DOM change, no request in flight) is done after fast_ms.
+    Playwright's network-idle is not used: long-polling / websocket pages never become idle."""
     try:
         await page.wait_for_load_state("domcontentloaded", timeout=max_ms)
     except Exception:
         pass
     try:
-        await page.evaluate(_STABLE_JS, [quiet_ms, max_ms])
+        await page.evaluate(_STABLE_JS, [quiet_ms, max_ms, fast_ms])
     except Exception:
         await page.wait_for_timeout(200)  # navigation in progress
 
@@ -389,14 +442,96 @@ def is_trigger(el: dict[str, Any]) -> bool:
     return False
 
 
-async def explore(context, url: str, kb: dict[str, Any], max_triggers: int = 20, log=print):
-    """Click safe triggers of S0 (each on a fresh load) and record the UI states they reveal."""
-    base = kb["final_url"]
-    triggers = [eid for eid in kb["states"][0]["elements"]
-                if is_trigger(kb["elements"][eid]) and kb["elements"][eid].get("locators")][:max_triggers]
-    log(f"exploring {len(triggers)} candidate triggers ...")
-    page = await context.new_page()
-    page.on("dialog", lambda d: asyncio.ensure_future(d.dismiss()))
+# What the page looks like "structurally": which elements are shown and with which classes. Used while exploring to
+# tell whether the page is back where it started (so the next trigger can be tried without loading the page again).
+_SHAPE_JS = """() => {
+  let h = 0, n = 0;
+  for (const el of document.body ? document.body.querySelectorAll('*') : []) {
+    if (el.offsetParent === null && el.tagName !== 'BODY') continue;
+    const c = typeof el.className === 'string' ? el.className : '';
+    const s = el.tagName + '.' + c + (el.getAttribute('aria-expanded') || '') + (el.getAttribute('aria-selected') || '');
+    for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0;
+    n++;
+  }
+  return n + ':' + h + ':' + location.href.split('#')[0];
+}"""
+
+
+def _trigger_kind(el: dict[str, Any]) -> tuple:
+    """Triggers that differ only by a number or by the row they sit in do the same thing: the "查看" button of every
+    table row, "Open 1" ... "Open 190". One of each kind is enough to learn what they reveal."""
+    return (el.get("role"), re.sub(r"\d+", "#", str(el.get("name") or el.get("text") or ""))[:60])
+
+
+# Tabs the service opens for its own work (exploring) inside a browser context that belongs to an agent's session.
+# The session must not mistake them for the agent's page: their requests, dialogs and navigations are not the agent's.
+_aux_pages: "weakref.WeakSet[Any]" = weakref.WeakSet()
+_aux_pending: dict[int, int] = {}
+
+
+async def aux_page(context):
+    """Open a tab for the service's own use in `context`."""
+    k = id(context)
+    _aux_pending[k] = _aux_pending.get(k, 0) + 1        # the context's "page" event fires before new_page() returns
+    try:
+        page = await context.new_page()
+    finally:
+        _aux_pending[k] -= 1
+        if not _aux_pending[k]:
+            del _aux_pending[k]
+    _aux_pages.add(page)
+    return page
+
+
+def is_aux(page, context=None) -> bool:
+    """True for a tab opened with aux_page() (context: also while such a tab is being created in it)."""
+    try:
+        if page in _aux_pages:
+            return True
+        if context is not None and _aux_pending.get(id(context)):
+            _aux_pages.add(page)
+            return True
+    except TypeError:
+        pass
+    return False
+
+
+def untried_triggers(kb: dict[str, Any]) -> list[str]:
+    """Elements of the page's first state that can reveal more of it and have not been tried yet
+    (one per kind, see _trigger_kind)."""
+    els = kb["elements"]
+    seen = {_trigger_kind(els[e]) for e in (kb.get("explored_triggers") or []) if e in els}
+    out = []
+    for eid in kb["states"][0]["elements"]:
+        el = els.get(eid)
+        if not el or not is_trigger(el) or not el.get("locators"):
+            continue
+        kind = _trigger_kind(el)
+        if kind not in seen:
+            seen.add(kind)
+            out.append(eid)
+    return out
+
+
+async def explore(context, url: str, kb: dict[str, Any], max_triggers: int = 40, log=print, *,
+                  budget_s: float = 60.0, workers: int = 3, busy=None) -> dict[str, Any]:
+    """Click the safe triggers of the page's first state and record what each one reveals.
+
+    Fast by construction: several tabs work through the triggers at once; a tab loads the page again only when the
+    previous trigger left it somewhere else (after Escape, or a second click on a toggle, the page is usually back);
+    a trigger is tried once ever (kb['explored_triggers']), so exploring again after the page changed only looks at
+    what is new. Stops starting new triggers after budget_s; the rest stays for the next call.
+    busy(): when given and true, no new trigger is started (the agent is in the middle of a step: its work goes first).
+    Never changes server data: every non-GET request is aborted."""
+    t0 = _time.monotonic()
+    queue = untried_triggers(kb)[:max_triggers]
+    tried = kb.setdefault("explored_triggers", [])
+    stats = {"triggers": len(queue), "tried": 0, "states": 0, "loads": 0, "left": 0, "ms": 0}
+    if not queue:
+        return stats
+    base = kb["final_url"].split("#")[0]
+    blocked: list[str] = []
+    log(f"exploring {len(queue)} candidate triggers ...")
 
     async def no_writes(route, request):
         # exploring must never change server data: abort every non-GET document/xhr/fetch request
@@ -405,41 +540,98 @@ async def explore(context, url: str, kb: dict[str, Any], max_triggers: int = 20,
             return await route.abort("blockedbyclient")
         return await route.fallback()
 
-    blocked: list[str] = []
-    await page.route("**/*", no_writes)
-    try:
-        for eid in triggers:
-            el = kb["elements"][eid]
+    async def shape(page) -> str:
+        try:
+            return await page.evaluate(_SHAPE_JS)
+        except Exception:
+            return ""
+
+    async def worker():
+        page = await aux_page(context)
+        page.on("dialog", lambda d: asyncio.ensure_future(d.dismiss()))
+        await page.route("**/*", no_writes)
+        dirty, home = True, ""
+        try:
+            while queue and _time.monotonic() - t0 < budget_s:
+                if busy is not None and busy():
+                    await asyncio.sleep(0.05)
+                    continue
+                eid = queue.pop(0)
+                el = kb["elements"].get(eid)
+                if not el:
+                    continue
+                tried.append(eid)
+                stats["tried"] += 1
+                loc = L.build(L.frame_root(page, el.get("frame")), el["locators"][0])
+                clicked = False
+                for _ in (0, 1):
+                    fresh = dirty
+                    try:
+                        if dirty:
+                            await page.goto(url, wait_until="domcontentloaded")
+                            stats["loads"] += 1
+                            await loc.wait_for(state="visible", timeout=3000)   # pages that render late
+                            await settle(page, 200, 2500, 60)
+                            home, dirty = await shape(page), False
+                        await loc.click(timeout=1500 if fresh else 800)
+                        clicked = True
+                        break
+                    except Exception as e:  # noqa: BLE001
+                        if fresh:
+                            log(f"  - {eid} click failed: {str(e).splitlines()[0][:80]}")
+                            break
+                        dirty = True        # the page was not where we thought: once more from a fresh load
+                if not clicked:
+                    dirty = True
+                    continue
+                await settle(page, 200, 2500, 60)
+                if page.url.split("#")[0] != base:
+                    kb["navigations"].append({"from": "S0", "element": eid, "to_url": page.url})
+                    log(f"  - {eid} navigates to {page.url}")
+                    dirty = True
+                    continue
+                # only what this click revealed is verified here; the elements the page already had are the session's job
+                live = await extract_page(page, known=set(kb.get("_sigs", {})), budget_s=4)
+                sid = f"S{len(kb['states'])}"
+                _, added = register(kb, live, sid, refresh=False)       # no await between here and the update below
+                st = kb["states"][-1]
+                if not added:
+                    kb["states"].pop()
+                else:
+                    st.update({"from": "S0", "trigger": {"element": eid, "action": "click"},
+                               "desc": f'after click {eid} {el["role"]} "{el.get("name", "")}"'})
+                    stats["states"] += 1
+                    log(f"  + {sid}: click {eid} \"{el.get('name', '')}\" reveals {len(added)} new elements")
+                # put the page back without loading it again, if that is possible
+                if await shape(page) != home:
+                    try:
+                        await page.keyboard.press("Escape")
+                        await settle(page, 120, 1000, 40)
+                        if await shape(page) != home and (el.get("expanded") is not None or el["role"] in ("combobox", "generic-clickable")):
+                            await loc.click(timeout=600)                # a toggle closes on the second click
+                            await settle(page, 120, 1000, 40)
+                    except Exception:  # noqa: BLE001
+                        pass
+                    dirty = await shape(page) != home
+        finally:
             try:
-                await page.goto(url, wait_until="domcontentloaded")
-                await settle(page, 200)
-                await L.build(L.frame_root(page, el.get("frame")), el["locators"][0]).click(timeout=3000)
-                await settle(page)
-            except Exception as e:  # noqa: BLE001
-                log(f"  - {eid} click failed: {str(e).splitlines()[0][:80]}")
-                continue
-            if page.url.split("#")[0] != base.split("#")[0]:
-                kb["navigations"].append({"from": "S0", "element": eid, "to_url": page.url})
-                log(f"  - {eid} navigates to {page.url}")
-                continue
-            live = await extract_page(page)
-            sid = f"S{len(kb['states'])}"
-            _, added = register(kb, live, sid, refresh=False)
-            st = kb["states"][-1]
-            if not added:
-                kb["states"].pop()
-                continue
-            st.update({"from": "S0", "trigger": {"element": eid, "action": "click"},
-                       "desc": f'after click {eid} {el["role"]} "{el.get("name", "")}"'})
-            log(f"  + {sid}: click {eid} \"{el.get('name', '')}\" reveals {len(added)} new elements")
+                await page.close()
+            except Exception:  # noqa: BLE001
+                pass
+
+    try:
+        await asyncio.gather(*(worker() for _ in range(max(1, min(workers, len(queue))))), return_exceptions=True)
     finally:
         if blocked:
             kb.setdefault("explore_blocked_writes", []).extend(blocked[:20])
             log(f"  (blocked {len(blocked)} write requests while exploring)")
-        await page.close()
+    stats["left"] = len(untried_triggers(kb))
+    stats["ms"] = int((_time.monotonic() - t0) * 1000)
+    kb["explore"] = {**stats, "at": _time.time()}
+    return stats
 
 
-async def analyze_in_context(ctx, url: str, *, explore_states: bool = True, max_triggers: int = 20,
+async def analyze_in_context(ctx, url: str, *, explore_states: bool = True, max_triggers: int = 40,
                              existing: dict | None = None, log=print) -> dict[str, Any]:
     """Analyse url inside an existing (guarded, possibly logged-in) browser context."""
     page = await ctx.new_page()

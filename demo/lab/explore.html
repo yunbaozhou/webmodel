@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>Exploration (lab)</title>
+<!--
+  A page whose controls are mostly not visible at first: two tabs, a collapsed section, a custom dropdown, a dialog
+  opener, and a second form step that only appears after the first step was filled in and sent.
+  The "删除全部" button must never be clicked by exploration; clicks on it are counted in localStorage.
+-->
+<style>
+  body { font: 14px/1.6 system-ui, sans-serif; max-width: 720px; margin: 24px auto; color: #1d2330; }
+  .tabs button { border: 0; background: none; padding: 6px 12px; cursor: pointer; }
+  .tabs button[aria-selected=true] { border-bottom: 2px solid #2b5cff; font-weight: 600; }
+  [hidden] { display: none !important; }
+  section, fieldset { border: 1px solid #d8dde6; border-radius: 8px; padding: 12px; margin: 12px 0; }
+  .menu { border: 1px solid #d8dde6; border-radius: 6px; width: 180px; margin-top: 4px; }
+  .menu div { padding: 4px 10px; cursor: pointer; }
+  dialog { border: 1px solid #d8dde6; border-radius: 8px; }
+</style>
+</head>
+<body>
+<h1>客户资料</h1>
+<div class="tabs" role="tablist">
+  <button role="tab" aria-selected="true" data-t="base">基本信息</button>
+  <button role="tab" aria-selected="false" data-t="bill">开票信息</button>
+</div>
+<section id="base">
+  <label>客户名称 <input id="name"></label>
+  <label>行业 <span id="industry" role="combobox" aria-haspopup="listbox" aria-expanded="false" tabindex="0">请选择</span></label>
+  <div class="menu" id="menu" role="listbox" hidden>
+    <div role="option">制造业</div><div role="option">零售业</div><div role="option">物流业</div>
+  </div>
+</section>
+<section id="bill" hidden>
+  <label>纳税人识别号 <input id="tax"></label>
+  <label>开户银行 <input id="bank"></label>
+</section>
+<button id="more" aria-expanded="false">高级选项</button>
+<section id="adv" hidden>
+  <label><input type="checkbox" id="vip"> 重点客户</label>
+  <label>信用额度 <input id="credit" type="number"></label>
+</section>
+<button id="open">查看联系人</button>
+<dialog id="dlg"><p>联系人</p><label>联系人姓名 <input id="contact"></label><button id="close">关闭</button></dialog>
+<fieldset>
+  <legend>新建工单</legend>
+  <div id="step1"><label>工单标题 <input id="title"></label> <button id="next">下一步</button></div>
+  <div id="step2" hidden><label>处理人 <input id="owner"></label> <label>截止日期 <input id="due" type="date"></label> <button id="save">保存工单</button></div>
+</fieldset>
+<button id="stats">刷新统计</button>
+<button id="danger">删除全部</button>
+<p id="out"></p>
+<script>
+  const $ = (id) => document.getElementById(id);
+  const say = () => { $('out').textContent = 'danger=' + (localStorage.getItem('danger') || 0); };
+  say(); addEventListener('storage', say);
+  document.querySelectorAll('[role=tab]').forEach((t) => t.addEventListener('click', () => {
+    document.querySelectorAll('[role=tab]').forEach((x) => x.setAttribute('aria-selected', x === t));
+    $('base').hidden = t.dataset.t !== 'base'; $('bill').hidden = t.dataset.t !== 'bill';
+  }));
+  $('industry').addEventListener('click', () => { const open = $('menu').hidden; $('menu').hidden = !open; $('industry').setAttribute('aria-expanded', open); });
+  $('menu').addEventListener('click', (e) => { $('industry').textContent = e.target.textContent; $('menu').hidden = true; $('industry').setAttribute('aria-expanded', false); });
+  $('more').addEventListener('click', () => { const open = $('adv').hidden; $('adv').hidden = !open; $('more').setAttribute('aria-expanded', open); });
+  $('open').addEventListener('click', () => $('dlg').showModal());
+  $('close').addEventListener('click', () => $('dlg').close());
+  // the second step exists only after the first was accepted by the server: exploring cannot get here
+  $('next').addEventListener('click', async () => {
+    if (!$('title').value.trim()) return;
+    const r = await fetch('flights.json', {method: 'POST', body: $('title').value}).catch(() => null);
+    if (r) { $('step1').hidden = true; $('step2').hidden = false; }
+  });
+  // looks harmless, but writes: exploration clicks it and its request must be stopped
+  $('stats').addEventListener('click', () => { fetch('flights.json?stats', {method: 'POST', body: '{}'}).catch(() => null); });
+  $('danger').addEventListener('click', () => { localStorage.setItem('danger', 1 + +(localStorage.getItem('danger') || 0)); say(); });
+</script>
+</body>
+</html>

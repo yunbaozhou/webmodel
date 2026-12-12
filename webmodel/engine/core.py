@@ -15,6 +15,7 @@ from ..config import settings
 from ..db import DB
 from ..egress import EgressProxy
 from ..obs import Metrics, Notifier, log, warn
+from .accounts import AccountsMixin
 from .actions import ActionsMixin
 from .admin import AdminMixin
 from .approvals import ApprovalsMixin
@@ -27,7 +28,8 @@ from .sessions import SessionsMixin
 from .workflows import WorkflowsMixin
 
 
-class Engine(SessionsMixin, HistoryMixin, ActionsMixin, ApprovalsMixin, DataMixin, PagesMixin, WorkflowsMixin, RunsMixin, AdminMixin):
+class Engine(SessionsMixin, HistoryMixin, ActionsMixin, ApprovalsMixin, AccountsMixin, DataMixin, PagesMixin, WorkflowsMixin, RunsMixin,
+             AdminMixin):
     def __init__(self):
         self.s = settings()
         self.db = DB(self.s.data / "webmodel.db")
@@ -35,6 +37,9 @@ class Engine(SessionsMixin, HistoryMixin, ActionsMixin, ApprovalsMixin, DataMixi
         self.metrics = Metrics()
         self.notifier = Notifier()
         self.sessions: dict[str, Session] = {}
+        self._policy_cache: dict[tuple[str, str], dict | None] = {}     # (tenant, account) -> approval policy
+        self._exploring: dict[tuple[str, str], asyncio.Task] = {}        # (tenant, page id) -> background exploration
+        self._approval_events: dict[str, asyncio.Event] = {}            # approval id -> set when it is decided
         self.run_states: dict[str, dict] = {}  # paused runs (needs_approval / needs_human)
         self._kb_cache: dict[tuple[str, str], dict] = {}
         self._pw = None
@@ -175,7 +180,7 @@ class Engine(SessionsMixin, HistoryMixin, ActionsMixin, ApprovalsMixin, DataMixi
 
     def _owned(self, p: S.Principal, sid: str) -> Session:
         s = self.sessions.get(sid)
-        if not s or s.owner.tenant != p.tenant or (s.owner.user_id != p.user_id and p.role != "admin"):
+        if not s or not self._sees_session(p, s):
             raise ValueError(f"unknown or expired session {sid}")
         s.last_used = time.time()
         return s

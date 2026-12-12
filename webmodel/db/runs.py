@@ -44,12 +44,13 @@ class RunsMixin:
             args += (status,)
         return [dict(r) for r in self.q(sql + " ORDER BY created DESC LIMIT ?", args + (limit,))]
 
-    def search_session_runs(self, tenant: str, user: str | None, q: str | None, limit: int = 50, offset: int = 0) -> dict:
-        """History of ad-hoc sessions (run records of kind 'session'); user=None lists every user's."""
+    def search_session_runs(self, tenant: str, users: list[str] | None, q: str | None, limit: int = 50, offset: int = 0) -> dict:
+        """History of ad-hoc sessions (run records of kind 'session'); users=None lists every user's,
+        otherwise only those of the given requester labels."""
         where, args = "tenant=? AND kind='session'", [tenant]
-        if user:
-            where += " AND user=?"
-            args.append(user)
+        if users is not None:
+            where += f" AND user IN ({','.join('?' * len(users)) or 'NULL'})"
+            args += list(users)
         if q:
             where += " AND (ref LIKE ? OR user LIKE ? OR id LIKE ?)"
             args += [f"%{q}%"] * 3

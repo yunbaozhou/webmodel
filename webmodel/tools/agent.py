@@ -204,7 +204,20 @@ async def get_workflow_script(name: str, version: Optional[int] = None) -> str:
 
 async def list_approvals(status: Optional[str] = "pending") -> list:
     """Approval requests and their status (pending/approved/rejected/used)."""
-    return engine().db.list_approvals(me().tenant, status)
+    return engine().list_approvals(me(), status)
+
+
+async def wait_approval(approval_id: str, timeout_s: float = 60) -> dict:
+    """Wait for the decision on an approval that act() asked for (up to timeout_s, at most 300 s).
+    Returns {status: pending|approved|rejected|expired, note, next}. When approved, call act again with the same
+    remaining steps and approval_id."""
+    return await engine().wait_approval(me(), approval_id, timeout_s)
+
+
+async def get_approval_policy() -> dict:
+    """What waits for approval for this key: {mode: off|risky|writes, sites: {host: mode}, default, custom}.
+    The policy is set by the person this key belongs to (an agent key reads its owner's)."""
+    return engine().approval_policy(me())
 
 
 async def list_files() -> dict:

@@ -154,4 +154,6 @@ class PagesMixin:
                 "shot": kb.get("shot") if has else None, "elements": els,
                 "states": [{"id": st["id"], "desc": st.get("desc"), "trigger": (st.get("trigger") or {}).get("element"),
                             "elements": st["elements"]} for st in kb["states"] if st["elements"]],
-                "navigations": kb.get("navigations", [])[:50]}
+                "navigations": kb.get("navigations", [])[:50],
+                # how the last exploration went, and the write requests it stopped (what exploring would have sent)
+                "explore": kb.get("explore"), "explore_blocked_writes": kb.get("explore_blocked_writes", [])[:20]}

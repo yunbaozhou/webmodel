@@ -1,8 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import {
-  Activity, Bell, CalendarClock, Database, FileSearch, KeyRound, LayoutDashboard, LogOut, Menu, MonitorPlay, Moon, ScrollText,
-  Settings2, ShieldCheck, Sun, Users, Workflow, Languages, PanelsTopLeft,
-} from "lucide-react";
+import { Activity, Bell, CalendarClock, Database, FileSearch, KeyRound, LayoutDashboard, LogOut, Menu, MonitorPlay, Moon, ScrollText, Settings2, ShieldCheck, Sun, Users, Workflow, Languages, PanelsTopLeft, Bot } from "lucide-react";
 import { admin, auth, me as fetchMe, subscribe, WmEvent } from "./api";
 import { LANGS, setLang, t, useLang } from "./i18n";
 import { Btn, fmtTime, Toasts, toast } from "./ui";
@@ -18,8 +15,9 @@ import { Schedules } from "./pages/Schedules";
 import { Secrets } from "./pages/Secrets";
 import { SystemView } from "./pages/System";
 import { UsersView } from "./pages/Users";
+import { AgentsView } from "./pages/Agents";
 
-export type Me = { user: string; user_id: string; tenant: string; role: "admin" | "operator" | "viewer" };
+export type Me = { user: string; user_id: string; tenant: string; role: "admin" | "operator" | "viewer" | "agent"; owner?: string | null };
 
 // ---------------------------------------------------------------- hash router
 export function useRoute(): [string[], Record<string, string>] {
@@ -41,7 +39,7 @@ export const go = (path: string) => {
 };
 
 const NAV: { group: string; items: [string, string, any, ("admin" | "operator" | "viewer")?][] }[] = [
-  { group: "工作", items: [["", "總覽", LayoutDashboard], ["approvals", "審批", ShieldCheck], ["runs", "運行", Activity], ["sessions", "會話", MonitorPlay]] },
+  { group: "工作", items: [["", "總覽", LayoutDashboard], ["approvals", "審批", ShieldCheck], ["runs", "運行", Activity], ["sessions", "會話", MonitorPlay], ["agents", "我的 agent", Bot, "operator"]] },
   { group: "資產", items: [["workflows", "工作流", Workflow], ["pages", "頁面模型", PanelsTopLeft], ["data", "數據集", Database]] },
   { group: "自動化", items: [["schedules", "定時任務", CalendarClock], ["secrets", "密鑰與站點", KeyRound, "admin"]] },
   { group: "管理", items: [["audit", "審計日誌", ScrollText, "admin"], ["users", "用戶", Users, "admin"], ["system", "系統", Settings2, "admin"]] },
@@ -183,6 +181,7 @@ export function App() {
       case "secrets": return <Secrets me={who} />;
       case "audit": return <Audit me={who} />;
       case "users": return <UsersView me={who} />;
+      case "agents": return <AgentsView me={who} />;
       case "system": return <SystemView me={who} />;
       default: return <div className="empty"><b>{t("沒有這個頁面")}</b></div>;
     }

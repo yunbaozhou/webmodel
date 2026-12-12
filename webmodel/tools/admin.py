@@ -12,7 +12,8 @@ from .types import Condition, PageId, SessionId
 
 
 async def decide_approval(approval_id: str, approve: bool, note: str = "") -> dict:
-    """Approve or reject a pending action (admin; not the requester)."""
+    """Approve or reject a pending action. Decided by the person the asking agent works for, or by an admin;
+    never with the key that asked."""
     return engine().decide_approval(me(), approval_id, approve, note)
 
 
@@ -109,9 +110,11 @@ async def rollback_page(page_id: PageId, version: int) -> dict:
     return engine().rollback_page(me(), page_id, version)
 
 
-async def remote_control(session_id: SessionId, op: Literal["click", "type", "key", "scroll", "goto", "done"],
+async def remote_control(session_id: SessionId, op: Literal["click", "type", "key", "scroll", "goto", "back", "reload", "done"],
                          x: Optional[float] = None, y: Optional[float] = None, text: Optional[str] = None) -> dict:
-    """Human take-over of a live session (captcha, 2FA): click at x,y / type text / press key / scroll / goto / done."""
+    """A person takes over a live session (captcha, 2FA): click at x,y / type text / press key (text = key name) /
+    scroll (y = distance, or text = "dx,dy" at pointer x,y) / goto (text = address) / back / reload / done.
+    For the owner of the agent whose session it is, or an admin; never for an agent key."""
     return await engine().remote(me(), session_id, op, x, y, text)
 
 
@@ -160,17 +163,20 @@ async def system_info() -> dict:
 
 
 async def get_network_policy() -> dict:
-    """Which sites sessions may reach right now: {restrict, hosts, subresource_policy, source, startup} (admin)."""
+    """Which sites sessions may reach right now: {scope, restrict, hosts, subresource_policy, block_private, source, startup} (admin)."""
     return engine().network_policy(me())
 
 
-async def set_network_policy(restrict: bool, hosts: list[str],
+async def set_network_policy(hosts: list[str], scope: Literal["all", "public", "listed"] | None = None,
+                             restrict: bool | None = None,
                              subresource_policy: Literal["strict", "public"] = "strict") -> dict:
     """Change which sites sessions may reach; in force immediately, no restart (admin).
-    restrict=false: any public website, plus the listed hosts (list internal addresses here).
-    restrict=true: only the listed hosts ('erp.corp.com', '*.corp.com', 'host:8443'); with subresource_policy
-    'public', pages of listed sites may still load read-only assets from any public host."""
-    return engine().set_network_policy(me(), restrict, hosts, subresource_policy)
+    scope 'all': every address, internal and local ones included (only this service's own address stays closed).
+    scope 'public': any public website, plus the listed hosts (list internal addresses here).
+    scope 'listed': only the listed hosts ('erp.corp.com', '*.corp.com', 'host:8443'); with subresource_policy
+    'public', pages of listed sites may still load read-only assets from any public host.
+    restrict (older callers): true = 'listed', false = not restricted, internal addresses unchanged."""
+    return engine().set_network_policy(me(), restrict, hosts, subresource_policy, scope)
 
 
 async def reset_network_policy() -> dict:
@@ -191,7 +197,40 @@ async def search_sessions(q: Optional[str] = None, limit: int = 50, offset: int 
 
 async def search_approvals(status: Optional[str] = None, limit: int = 50, offset: int = 0) -> dict:
     """Approvals with paging; status: pending | approved | rejected | used | expired | decided (= not pending)."""
-    return engine().db.search_approvals(me().tenant, status, max(1, min(limit, 200)), max(0, offset))
+    return engine().search_approvals(me(), status, max(1, min(limit, 200)), max(0, offset))
+
+
+async def list_agents(everyone: bool = False) -> list:
+    """Agent keys that belong to the caller (everyone=true: of all users, admin only)."""
+    return engine().list_agents(me(), everyone)
+
+
+async def create_agent(name: str) -> dict:
+    """Create a key for an agent that works for the caller. Returns the key once: {id, name, api_key}.
+    The agent does the caller's work; approvals it needs come to the caller."""
+    return engine().create_agent(me(), name)
+
+
+async def disable_agent(agent_id: str) -> dict:
+    """Turn off one of the caller's agent keys."""
+    return engine().disable_agent(me(), agent_id)
+
+
+async def rotate_agent_key(agent_id: str) -> dict:
+    """Replace the key of one of the caller's agents. Returns the new key once."""
+    return engine().rotate_agent_key(me(), agent_id)
+
+
+async def set_approval_policy(mode: Literal["off", "risky", "writes"], sites: Optional[dict[str, str]] = None) -> dict:
+    """Decide what the caller's agents may do without asking. mode 'off': nothing waits for approval;
+    'risky': risky actions (submit an order, delete, pay, send) wait; 'writes': every write waits.
+    sites: {host or *.domain: mode} for systems that differ. In force at once."""
+    return engine().set_approval_policy(me(), mode, sites)
+
+
+async def reset_approval_policy() -> dict:
+    """Drop the caller's own approval policy; the service default applies again."""
+    return engine().reset_approval_policy(me())
 
 
 async def search_audit(q: Optional[str] = None, event: Optional[str] = None, user: Optional[str] = None,

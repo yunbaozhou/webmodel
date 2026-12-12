@@ -21,7 +21,7 @@ export function UsersView({ me }: { me: Me }) {
           <select value={f.role} onChange={(e) => setF({ ...f, role: e.target.value })} aria-label={t("角色")}>{Object.entries(ROLE).map(([k, v]) => <option key={k} value={k}>{t(v)}</option>)}</select>
           <button className="btn primary" type="submit" disabled={!f.name.trim()}>{t("創建並生成 key")}</button>
         </form>
-        <p className="faint" style={{ fontSize: 12, marginTop: 8 }}>{t("每個 agent、每位同事各用一個 key。審批必須由申請人以外的管理員完成，所以至少需要兩個身份。")}</p>
+        <p className="faint" style={{ fontSize: 12, marginTop: 8 }}>{t("每位同事一個 key。agent 的 key 由每個人在「我的 agent」裡自己創建：agent 需要的審批發給它的主人。")}</p>
       </Panel>
       <Panel flush>
         {!list.data ? <Loading error={list.error} /> : (
@@ -30,7 +30,7 @@ export function UsersView({ me }: { me: Me }) {
             <tbody>{list.data.map((u) => (
               <tr key={u.id} style={u.disabled ? { opacity: 0.5 } : undefined}>
                 <td><b>{u.name}</b>{u.id === me.user_id && <span className="tag" style={{ marginLeft: 6 }}>{t("你")}</span>}</td>
-                <td>{t(u.role)}{u.disabled ? <span className="tag" style={{ marginLeft: 6 }}>{t("已停用")}</span> : null}</td>
+                <td>{t(u.role)}{u.owner ? <span className="muted"> · {list.data!.find((x) => x.id === u.owner)?.name || u.owner}</span> : null}{u.disabled ? <span className="tag" style={{ marginLeft: 6 }}>{t("已停用")}</span> : null}</td>
                 <td className="mono muted">{u.id}</td><td><Time ts={u.created} /></td>
                 <td className="actions">{!u.disabled && <>
                   <Btn sm onClick={() => confirmDo(`${t("給")} ${u.name} ${t("換一個新 key？舊 key 立即失效。")}`, async () => { const r = await admin("rotate_user_key", { user_id: u.id }); setIssued({ name: u.name, key: r.api_key }); if (u.id === me.user_id) auth.set(r.api_key); })}>{t("更換 key")}</Btn>{" "}
