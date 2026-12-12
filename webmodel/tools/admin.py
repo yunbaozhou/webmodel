@@ -110,7 +110,7 @@ async def rollback_page(page_id: PageId, version: int) -> dict:
     return engine().rollback_page(me(), page_id, version)
 
 
-async def remote_control(session_id: SessionId, op: Literal["click", "type", "key", "scroll", "goto", "back", "reload", "done"],
+async def remote_control(session_id: SessionId, op: Literal["click", "type", "key", "scroll", "scroll_to", "goto", "back", "reload", "done"],
                          x: Optional[float] = None, y: Optional[float] = None, text: Optional[str] = None) -> dict:
     """A person takes over a live session (captcha, 2FA): click at x,y / type text / press key (text = key name) /
     scroll (y = distance, or text = "dx,dy" at pointer x,y) / goto (text = address) / back / reload / done.
@@ -233,6 +233,21 @@ async def search_approvals(status: Optional[str] = None, limit: int = 50, offset
     """Approvals with paging; status: pending | approved | rejected | used | expired | decided (= not pending)."""
     return engine().search_approvals(me(), status, max(1, min(limit, 200)), max(0, offset), user=user, site=site,
                                      since=since, until=until)
+
+
+async def get_settings() -> dict:
+    """Service settings that can be changed without a restart, each with its value now and at startup (admin)."""
+    return engine().service_settings(me())
+
+
+async def set_settings(values: dict[str, Any]) -> dict:
+    """Change service settings, e.g. {"approval_wait_s": 60, "auto_explore": false}; in force at once (admin)."""
+    return engine().set_service_settings(me(), values)
+
+
+async def reset_settings(keys: Optional[list[str]] = None) -> dict:
+    """Put settings back to what the configuration file says: the given keys, or all (admin)."""
+    return engine().reset_service_settings(me(), keys)
 
 
 async def list_agents(everyone: bool = False) -> list:

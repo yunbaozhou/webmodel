@@ -12,7 +12,7 @@ export function UsersView({ me }: { me: Me }) {
   const ROLE: Record<string, string> = { admin: "管理員：審批、發布、管理", operator: "操作員：給 agent 或同事，能操作網頁和保存草稿", viewer: "只讀：只能查看" };
   return (
     <div className="page">
-      <Panel title={t("新建用戶")}>
+      <Panel title={t("新建用戶")} hint={t("每位同事一個 key。agent 的 key 由每個人在「我的 agent」裡自己創建：agent 需要的審批發給它的主人。")}>
         <form className="row" onSubmit={async (e) => {
           e.preventDefault();
           try { const u = await admin("create_user", f); setIssued({ name: u.name, key: u.api_key }); setF({ name: "", role: "operator" }); list.reload(true); } catch (x: any) { toast(x.message, true); }
@@ -21,7 +21,6 @@ export function UsersView({ me }: { me: Me }) {
           <select value={f.role} onChange={(e) => setF({ ...f, role: e.target.value })} aria-label={t("角色")}>{Object.entries(ROLE).map(([k, v]) => <option key={k} value={k}>{t(v)}</option>)}</select>
           <button className="btn primary" type="submit" disabled={!f.name.trim()}>{t("創建並生成 key")}</button>
         </form>
-        <p className="faint" style={{ fontSize: 12, marginTop: 8 }}>{t("每位同事一個 key。agent 的 key 由每個人在「我的 agent」裡自己創建：agent 需要的審批發給它的主人。")}</p>
       </Panel>
       <Panel flush>
         {!list.data ? <Loading error={list.error} /> : (

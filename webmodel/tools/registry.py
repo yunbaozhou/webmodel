@@ -21,6 +21,7 @@ from .admin import (
     disable_user,
     get_network_policy,
     get_page,
+    get_settings,
     list_agents,
     list_audit,
     list_changes,
@@ -36,6 +37,7 @@ from .admin import (
     remote_control,
     reset_approval_policy,
     reset_network_policy,
+    reset_settings,
     rollback_page,
     rotate_agent_key,
     rotate_user_key,
@@ -48,6 +50,7 @@ from .admin import (
     set_approval_policy,
     set_network_policy,
     set_schedule_enabled,
+    set_settings,
     set_site,
     site_index,
     system_info,
@@ -101,6 +104,7 @@ ADMIN_TOOLS = [decide_approval, publish_workflow, workflow_versions, delete_work
                list_users, create_user, disable_user, rotate_user_key, purge_old_data,
                overview, system_info, search_runs, search_approvals, search_audit, get_page, update_workflow,
                get_network_policy, set_network_policy, reset_network_policy, search_sessions,
+               get_settings, set_settings, reset_settings,
                delete_runs, delete_pages, site_index, save_workflow_from_history,
                list_agents, create_agent, disable_agent, rotate_agent_key, set_approval_policy, reset_approval_policy]
 

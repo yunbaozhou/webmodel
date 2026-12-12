@@ -1,7 +1,7 @@
 import { ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertTriangle, Ban, Check, CheckCircle2, ChevronLeft, ChevronRight, CircleDashed, Clock, Copy, Hand, Loader2, MinusCircle,
-  PencilLine, X, XCircle, Search as SearchIcon,
+  PencilLine, X, XCircle, Search as SearchIcon, Info as InfoIcon,
 } from "lucide-react";
 import { blobUrl } from "./api";
 import { t, useLang } from "./i18n";
@@ -129,12 +129,22 @@ export function Btn(p: {
   );
 }
 
-export function Panel({ title, actions, children, flush }: { title?: ReactNode; actions?: ReactNode; children: ReactNode; flush?: boolean }) {
+// Explanations live behind a small "i": the page shows what there is to do, the reasons are one hover away.
+export function Hint({ text }: { text: string }) {
+  return (
+    <span className="info" tabIndex={0} role="note" aria-label={text}>
+      <InfoIcon size={13} />
+      <span className="info-pop">{text}</span>
+    </span>
+  );
+}
+
+export function Panel({ title, actions, children, flush, hint }: { title?: ReactNode; actions?: ReactNode; children: ReactNode; flush?: boolean; hint?: string }) {
   return (
     <section className="panel">
       {(title || actions) && (
         <div className="panel-head">
-          <h2>{title}</h2>
+          <h2>{title}{hint && <Hint text={hint} />}</h2>
           {actions}
         </div>
       )}
@@ -368,4 +378,19 @@ export function usePicked() {
 }
 export function Pick({ checked, onChange, label }: { checked: boolean; onChange: () => void; label: string }) {
   return <input type="checkbox" checked={checked} aria-label={label} onClick={(e) => e.stopPropagation()} onChange={onChange} />;
+}
+
+
+// A clock that counts up from a moment in the past (how long a session or a run has been going).
+export function Elapsed({ since, until }: { since?: number | null; until?: number | null }) {
+  const [, tick] = useState(0);
+  useEffect(() => {
+    if (until) return;
+    const h = setInterval(() => tick((x) => x + 1), 1000);
+    return () => clearInterval(h);
+  }, [until]);
+  if (!since) return <span className="num">—</span>;
+  const sec = Math.max(0, Math.floor((until || Date.now() / 1000) - since));
+  const p = (n: number) => String(n).padStart(2, "0");
+  return <span className="num" data-elapsed>{sec >= 3600 ? `${Math.floor(sec / 3600)}:${p(Math.floor(sec / 60) % 60)}:${p(sec % 60)}` : `${p(Math.floor(sec / 60))}:${p(sec % 60)}`}</span>;
 }

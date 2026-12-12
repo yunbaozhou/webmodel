@@ -23,13 +23,14 @@ from .data import DataMixin
 from .history import HistoryMixin
 from .pages import PagesMixin
 from .runs import RunsMixin
+from .service_settings import ServiceSettingsMixin
 from .session import Session
 from .sessions import SessionsMixin
 from .workflows import WorkflowsMixin
 
 
 class Engine(SessionsMixin, HistoryMixin, ActionsMixin, ApprovalsMixin, AccountsMixin, DataMixin, PagesMixin, WorkflowsMixin, RunsMixin,
-             AdminMixin):
+             AdminMixin, ServiceSettingsMixin):
     def __init__(self):
         self.s = settings()
         self.db = DB(self.s.data / "webmodel.db")
@@ -57,6 +58,7 @@ class Engine(SessionsMixin, HistoryMixin, ActionsMixin, ApprovalsMixin, Accounts
         # network policy: what the environment says at startup, replaced by the one saved from the admin console
         self._startup_policy = self._policy_now()
         self._load_network_policy()
+        self._load_service_settings()
         self.metrics.gauge("sessions_open", lambda: len(self.sessions))
         self.metrics.gauge("runs_paused", lambda: len(self.run_states))
 

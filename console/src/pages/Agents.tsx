@@ -27,9 +27,8 @@ function Policy() {
     } catch (e: any) { toast(e?.message || String(e), true); } finally { setBusy(false); }
   };
   return (
-    <Panel title={t("我的審批策略")}>
-      <div className="col" data-approval-policy>
-        <p className="muted" style={{ margin: 0 }}>{t("決定你的 agent 哪些操作要先等你批准。只對你和你的 agent 生效，別人的不受影響。")}</p>
+    <Panel title={t("我的審批策略")} hint={t("決定你的 agent 哪些操作要先等你批准。只對你和你的 agent 生效，別人的不受影響。")}>
+      <div className="col measure" data-approval-policy>
         {MODES.map(([k, name, hint]) => (
           <label className="choice" key={k}><input type="radio" name="ap" checked={v.mode === k} onChange={() => setF({ ...v, mode: k })} />
             <span><b>{t(name)}</b><span className="muted"> · {t(hint)}</span></span></label>
@@ -68,8 +67,7 @@ export function AgentsView({ me }: { me: Me }) {
   const [issued, setIssued] = useState<{ name: string; key: string } | null>(null);
   return (
     <div className="page">
-      <Panel title={t("我的 agent")}>
-        <p className="muted" style={{ marginTop: 0 }}>{t("給每個 agent 一把它自己的 key。agent 用它替你操作網頁；它需要的審批只發給你，由你在「審批」頁決定。agent 的 key 不能審批，也不能改這裡的設置。")}</p>
+      <Panel title={t("我的 agent")} hint={t("給每個 agent 一把它自己的 key。agent 用它替你操作網頁；它需要的審批只發給你，由你在「審批」頁決定。agent 的 key 不能審批，也不能改這裡的設置。")}>
         <form className="row" onSubmit={async (e) => {
           e.preventDefault();
           try { const u = await admin("create_agent", { name }); setIssued({ name: u.name, key: u.api_key }); setName(""); list.reload(true); } catch (x: any) { toast(x.message, true); }

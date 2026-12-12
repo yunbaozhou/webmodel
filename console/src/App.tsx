@@ -111,7 +111,7 @@ export function App() {
   const [who, setWho] = useState<Me | null>(null);
   const [checked, setChecked] = useState(false);
   const [theme, setTheme] = useState(() => localStorage.getItem("wm.theme") || "dark");
-  const [route] = useRoute();
+  const [route, params] = useRoute();
   const [pending, setPending] = useState(0);
   const [feed, setFeed] = useState<WmEvent[]>([]);
   const [unseen, setUnseen] = useState(0);
@@ -184,6 +184,10 @@ export function App() {
   if (!who) return <><SignIn onDone={load} /><Toasts /></>;
 
   const section = route[0] || "";
+  if (section === "sessions" && params.pop && route[1]) {
+    // a session in a window of its own: only the page and its progress, nothing of the console around it
+    return <div className="pop-page"><Sessions me={who} sessionId={route[1]} pop /><Toasts /></div>;
+  }
   const allowed = (need?: string) => !need || who.role === "admin" || (need === "operator" && who.role === "operator");
   const page = (() => {
     switch (section) {
