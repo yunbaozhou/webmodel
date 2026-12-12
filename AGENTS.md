@@ -95,6 +95,10 @@ webmodel 是給 AI agent 用的網頁自動化服務：把頁面變成結構化�
 - 元素有沒有綁點擊事件，靠 `analyzer.PAGE_HOOK_JS` 在頁面腳本運行前記錄。**新建瀏覽器 context 的地方都要調 `analyzer.prepare_context(ctx)`**，
   否則 uni-app、Taro 這類頁面的按鈕進不了模型。在頁面裡等條件不要用 `page.wait_for_function`（嚴格 CSP 的網站會拒絕），用 `page.evaluate` 輪詢。
 
+- Playwright 對「無法投遞的事件」的處理是讓下一次任意調用報錯。`analyzer.tolerate_late_events` 在瀏覽器啟動時把
+  「was not bound in the connection」這一類丟棄（依賴驅動的私有鉤子 `_on_event_listener_error`；升級 Playwright 後
+  `tests/unit/test_browser_guard.py` 會告訴你它還在不在）。
+
 - 風險分級是基於文字的啟發式；沒有文字的圖標按鈕識別不出來（對這類系統用 `WM_APPROVAL_MODE=writes`）。
 - 會話在內存裡，重啟即丟；單節點。
 - 管理台用 API key 登錄，key 存在瀏覽器標籤頁的 sessionStorage 裡。
