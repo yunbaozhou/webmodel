@@ -18,12 +18,19 @@ webmodel gives you a structured model of each page and executes your steps deter
 5. **Read the result.** `act` returns `status`:
    - `ok`: continue from `now` (the new page model).
    - `failed`: read the step's `error`, then fix the step or ask the user.
-   - `needs_approval`: a person must approve a risky action. **Stop. Tell the user the `approval_id` and what will happen.**
-     After they confirm, re-send the remaining steps with `approval_id`.
+   - A risky action waits for a person's approval in the console. `act` waits for it and continues by itself when it is
+     given, so usually you never see this. If the result is still `needs_approval`: tell the user in one line that an
+     approval is waiting in the console, then call `wait_approval(approval_id)` until it is decided. **Do not ask the user
+     to confirm in chat**: the decision in the console is the confirmation. When it says `approved`, re-send the remaining
+     steps with `approval_id` (a workflow run continues by itself; read it with `get_run`).
+   - `rejected`: the person said no. Do not do it another way; tell the user.
+   - `needs_agent` (from `run_workflow`): a step of the script did not fit the page. Look at `stuck` and `now`, then call
+     `continue_run` (retry with a corrected step, replace, skip, or resume after doing it yourself).
    - `needs_human`: a captcha or 2FA needs a person (admin console → 會話). Tell the user, wait, then continue.
    Never try to work around an approval or a captcha. An approval covers the form values the approver saw: if you
    change a field afterwards, a new approval is requested. Pressing Enter in a form counts as clicking its submit button.
-6. **Explore when needed.** On a new page with menus, tabs or dialogs you need, call `observe(session_id, explore=true)` once.
+6. **Pages are explored for you.** The first time a page is opened the service explores it in the background; from your
+   next call the model lists hidden controls too. `observe(session_id, explore=true)` waits for that if you need it at once.
 7. **Get data for analysis** with `extract_data(session_id)`: it returns the page's records (table rows, or the items of a
    result/card list as text lines + links), follows `next_target` across pages or scrolls to load more, and can save the
    full set as CSV/JSON (`save_as`). `network_data(session_id)` lists the JSON the page fetched from its own API; with

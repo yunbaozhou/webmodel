@@ -64,6 +64,9 @@ class Settings:
     # script becomes a new draft), 'fail' ends the run. A paused run nobody continues fails after agent_wait_s.
     on_stuck: str = field(default_factory=lambda: os.environ.get("WM_ON_STUCK", "pause").lower())
     agent_wait_s: int = field(default_factory=lambda: _i("WM_AGENT_WAIT", 600))
+    # How long act / run_workflow wait inside the call for a person to decide an approval. Approved in that time, the
+    # work goes on in the same call. 0 = return needs_approval at once.
+    approval_wait_s: int = field(default_factory=lambda: _i("WM_APPROVAL_WAIT", 45))
     admin_approves: bool = field(default_factory=lambda: _b("WM_ADMIN_APPROVES", True))
     approval_ttl_s: int = field(default_factory=lambda: _i("WM_APPROVAL_TTL", 3600))
     approval_bind: str = field(default_factory=lambda: os.environ.get("WM_APPROVAL_BIND", "form").lower())  # form|off

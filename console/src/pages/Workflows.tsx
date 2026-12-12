@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { ArrowDown, ArrowLeft, ArrowUp, ChevronDown, ChevronRight, Copy, Plus, Trash2 } from "lucide-react";
 import { admin, call } from "../api";
 import { t, useLang } from "../i18n";
-import { Badge, Btn, Empty, Field, Json, Loading, Panel, Tabs, Time, toast, useAsync, confirmDo } from "../ui";
+import { Badge, Btn, Empty, Field, Json, Loading, Panel, Tabs, Time, confirmDo, hostOf, toast, useAsync, useSite } from "../ui";
 import type { Me } from "../App";
 
 const NO_ELEMENT = ["wait", "wait_for", "goto", "back", "reload", "press", "scroll", "scroll_until", "assert_text", "extract_text", "extract_table", "extract_list"];
@@ -258,13 +258,28 @@ function Detail({ name, me }: { name: string; me: Me }) {
 
 export function Workflows({ me, name }: { me: Me; name?: string }) {
   useLang();
-  const { data, error } = useAsync<any[]>(() => call("list_workflows"), [name]);
+  const { data: all, error } = useAsync<any[]>(() => call("list_workflows"), [name]);
+  const [site] = useSite();
+  const [q, setQ] = useState("");
+  const [status, setStatus] = useState("");
   if (name) return <Detail name={name} me={me} />;
+  const data = all && all.filter((w) => (!site || hostOf(w.start_url) === site)
+    && (!status || (status === "draft_waiting" ? w.has_unpublished_draft || w.status === "draft" : w.status === status))
+    && (!q || (w.name + " " + (w.description || "")).toLowerCase().includes(q.toLowerCase())));
   return (
     <div className="page">
+      <div className="row filters" data-filters>
+        <input value={q} onChange={(e) => setQ(e.target.value)} placeholder={t("搜索名稱或說明")} style={{ width: 240 }} aria-label={t("搜索")} />
+        <select value={status} onChange={(e) => setStatus(e.target.value)} aria-label={t("狀態")}>
+          <option value="">{t("全部狀態")}</option><option value="published">{t("已發布")}</option>
+          <option value="draft_waiting">{t("有草稿待發布")}</option><option value="disabled">{t("已停用")}</option>
+        </select>
+        {site && <span className="tag">{site}</span>}
+        {all && <span className="muted num">{data!.length} / {all.length}</span>}
+      </div>
       <Panel flush>
         {!data ? <Loading error={error} /> : data.length === 0 ? (
-          <Empty title={t("還沒有工作流")} hint={t("agent 完成一次任務後調用 save_workflow，就會在這裡出現一個草稿，等你審核發布。")} />
+          <Empty title={all!.length ? t("沒有符合條件的工作流") : t("還沒有工作流")} hint={all!.length ? t("放寬篩選條件，或切換頂部的站點。") : t("agent 完成一次任務後調用 save_workflow，就會在這裡出現一個草稿，等你審核發布。")} />
         ) : (
           <div className="table-wrap"><table>
             <thead><tr><th>{t("名稱")}</th><th>{t("狀態")}</th><th>{t("版本")}</th><th>{t("參數")}</th><th>{t("高風險步驟")}</th><th>{t("更新")}</th></tr></thead>

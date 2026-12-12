@@ -15,7 +15,7 @@ class RunsMixin:
 
     async def run_workflow(self, p: S.Principal, name: str, params: dict | None = None, version: int | None = None,
                            background: bool = False, keep_session: bool = False, login_state: str | None = None,
-                           _kind: str = "workflow", on_stuck: str | None = None) -> dict:
+                           _kind: str = "workflow", on_stuck: str | None = None, wait_s: float | None = None) -> dict:
         """on_stuck: what to do when a step fails. 'pause' keeps the browser where it is and hands the run to the agent
         (status needs_agent, see continue_run); 'fail' ends the run. Default: WM_ON_STUCK."""
         p.require("operator")
@@ -40,7 +40,17 @@ class RunsMixin:
             self._bg.add(t)
             t.add_done_callback(self._bg.discard)
             return {"run_id": rid, "status": "queued", "poll": f"get_run(run_id='{rid}')"}
-        return await coro
+        out = await coro
+        wait = self.s.approval_wait_s if wait_s is None else max(0.0, min(float(wait_s), 300.0))
+        while out.get("status") == "needs_approval" and wait > 0:
+            # approved in time: the run goes on by itself (decide_approval starts it) and this call returns its end
+            if await self._await_decision(p.tenant, out["approval"]["approval_id"], wait) == "pending":
+                break
+            task = self._resuming.get(rid)
+            if task is None:
+                return {**out, **{k: v for k, v in self.get_run(p, rid).items() if k in ("status", "error")}}
+            out = await asyncio.shield(task)
+        return out
 
     async def _execute_run(self, p, rid, wf, params, red, keep_session, login_state) -> dict:
         await self.start()
@@ -136,6 +146,11 @@ class RunsMixin:
                 upd["error"] = rep.get("error") or next((x.get("error") for x in rep["steps"] if x.get("error")), "failed")
                 self.notifier.notify("run_failed", tenant=p.tenant, run_id=rid, workflow=wf["name"], error=upd["error"])
         self.db.update_run(rid, **upd)
+        if run_status == "needs_approval" and rep.get("approval"):
+            # decided in the moment between asking and pausing: nobody will decide it again, so go on from here
+            a = self.db.get_approval(p.tenant, rep["approval"]["approval_id"])
+            if a and a["status"] in ("approved", "rejected"):
+                self._run_decided(rid, a["id"], a["status"] == "approved")
         self.notifier.emit("run", p.tenant, run_id=rid, status=run_status)
         self.metrics.inc("runs", status=run_status)
         self.metrics.observe("run", time.monotonic() - t0, workflow=wf["name"])
@@ -244,6 +259,9 @@ class RunsMixin:
         run = self._run_owned(p, rid)
         if run.get("kind") == "session":
             raise ValueError("this is the history of a session, not a workflow run; continue in the session itself")
+        going = self._resuming.get(rid)
+        if going is not None and going is not asyncio.current_task():
+            return await asyncio.shield(going)      # it went on by itself when the approval was decided
         st = self.run_states.get(rid)
         if not st:
             raise ValueError(f"run {rid} is not paused (status {run['status']})")

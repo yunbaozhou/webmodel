@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from "react";
-import { ArrowLeft, ChevronLeft, Maximize2, Minimize2, RefreshCw, RotateCw, Search } from "lucide-react";
+import { ArrowLeft, ChevronLeft, Maximize2, Minimize2, RefreshCw, RotateCw, Trash2 } from "lucide-react";
 import { admin, blobUrl, call } from "../api";
 import { t, useLang } from "../i18n";
-import { Badge, Btn, Empty, fmtDur, Loading, Pager, Panel, Tabs, Time, toast, useAsync, useLive, confirmDo, fail } from "../ui";
+import { Badge, Btn, Empty, FilterBar, Loading, Pager, Panel, Pick, Tabs, Time, confirmDo, fail, fmtDur, noFlt, sinceOf, toast, useAsync, useLive, usePicked, useSite } from "../ui";
+import type { Flt } from "../ui";
 import type { Me } from "../App";
 import { RunDetail } from "./Runs";
 
@@ -161,35 +162,49 @@ const go = (v: string) => (location.hash = v === "history" ? "#/sessions/history
 // What agents did in ad-hoc sessions, kept after the session is gone. Everyone sees their own; admins see all.
 function History({ me }: { me: Me }) {
   useLang();
-  const [q, setQ] = useState("");
-  const [query, setQuery] = useState("");
+  const [flt, setFlt] = useState<Flt>(noFlt);
   const [offset, setOffset] = useState(0);
+  const [site] = useSite();
+  const picked = usePicked();
   const limit = 25;
-  const { data, error, reload } = useAsync<any>(() => admin("search_sessions", { q: query || null, limit, offset }), [query, offset]);
+  const query = flt.q;
+  const { data, error, reload } = useAsync<any>(() => admin("search_sessions", {
+    q: flt.q || null, status: flt.status || null, user: flt.user || null, site: site || null, since: sinceOf(flt.range), limit, offset,
+  }), [flt, site, offset]);
   useLive(["session", "run"], () => reload(true));
+  const narrowed = !!(flt.q || flt.status || flt.user || flt.range || site);
+  const canDelete = me.role !== "viewer" && me.role !== "agent";
+  const closed = (data?.items || []).filter((r: any) => !r.open).map((r: any) => r.id as string);
+  const remove = () => confirmDo(`${t("刪除選中的")} ${picked.ids.size} ${t("條會話記錄和它們的截圖？刪除後不能恢復。")}`, async () => {
+    const r = await admin("delete_runs", { run_ids: [...picked.ids] });
+    toast(`${t("已刪除")} ${r.deleted} ${t("條")}` + (Object.keys(r.kept).length ? `，${Object.keys(r.kept).length} ${t("條仍在進行，沒有刪")}` : ""));
+    picked.clear(); reload(true);
+  });
   return (
     <div className="page">
       <div className="row">
         <Tabs value="history" onChange={go} items={tabs()} />
         <span className="grow" />
-        <form className="row nowrap" style={{ position: "relative" }} onSubmit={(e) => { e.preventDefault(); setOffset(0); setQuery(q.trim()); }}>
-          <Search size={14} style={{ position: "absolute", left: 10, color: "var(--ink-3)" }} />
-          <input value={q} onChange={(e) => setQ(e.target.value)} placeholder={me.role === "admin" ? t("搜索網址或用戶") : t("搜索網址")} style={{ paddingLeft: 30, width: 260 }} aria-label={t("搜索")} />
-        </form>
+        {canDelete && picked.ids.size > 0 && <Btn sm kind="danger" onClick={remove}><Trash2 size={13} />{t("刪除所選")}（{picked.ids.size}）</Btn>}
       </div>
+      <FilterBar value={flt} onChange={(f) => { setFlt(f); setOffset(0); picked.clear(); }} people={data?.people}
+        placeholder={t("搜索網址")}
+        statuses={[["", "全部狀態"], ["running", "進行中"], ["closed", "已結束"], ["failed", "失敗"], ["failed_steps", "有步驟出錯"]]} />
       <Panel flush>
         {!data ? <Loading error={error} /> : data.items.length === 0 ? (
-          <Empty title={query ? t("沒有符合條件的會話") : t("還沒有會話記錄")}
-            hint={query ? t("換一個關鍵詞試試。") : me.role === "admin" ? t("agent 每次用 open_session 打開的會話都會記在這裡，包括每一步的動作、結果和截圖。") : t("你的 agent 每次用 open_session 打開的會話都會記在這裡，包括每一步的動作、結果和截圖。只有你和管理員能看到。")} />
+          <Empty title={narrowed ? t("沒有符合條件的會話") : t("還沒有會話記錄")}
+            hint={narrowed ? t("放寬篩選條件，或切換頂部的站點。") : me.role === "admin" ? t("agent 每次用 open_session 打開的會話都會記在這裡，包括每一步的動作、結果和截圖。") : t("你的 agent 每次用 open_session 打開的會話都會記在這裡，包括每一步的動作、結果和截圖。只有你和管理員能看到。")} />
         ) : (
           <>
             <div className="table-wrap"><table data-session-history>
-              <thead><tr><th>{t("頁面")}</th><th>{t("狀態")}</th>{me.role === "admin" && <th>{t("發起人")}</th>}<th>{t("步驟")}</th><th>{t("開始")}</th><th>{t("時長")}</th></tr></thead>
+              <thead><tr>{canDelete && <th style={{ width: 28 }}><Pick label={t("全選")} checked={closed.length > 0 && closed.every((i: string) => picked.has(i))} onChange={() => picked.all(closed)} /></th>}
+                <th>{t("頁面")}</th><th>{t("狀態")}</th>{(data.people || []).length > 1 && <th>{t("發起人")}</th>}<th>{t("步驟")}</th><th>{t("開始")}</th><th>{t("時長")}</th></tr></thead>
               <tbody>{data.items.map((r: any) => (
                 <tr key={r.id} className="click" onClick={() => (location.hash = "#/sessions/history/" + r.id)}>
+                  {canDelete && <td>{!r.open && <Pick label={t("選擇")} checked={picked.has(r.id)} onChange={() => picked.toggle(r.id)} />}</td>}
                   <td><div className="truncate" style={{ maxWidth: 520 }}>{r.url}</div>{r.error && <div className="muted truncate" style={{ maxWidth: 520 }}>{r.error}</div>}</td>
                   <td><Badge status={r.open ? "active" : r.status === "running" ? "closed" : r.status} /></td>
-                  {me.role === "admin" && <td className="muted">{r.user}</td>}
+                  {(data.people || []).length > 1 && <td className="muted">{r.user}</td>}
                   <td className="num">{r.steps}{r.failed > 0 && <span style={{ color: "var(--critical-ink)" }}> · {r.failed} {t("步出錯")}</span>}</td>
                   <td><Time ts={r.created} /></td>
                   <td className="num muted">{r.finished ? fmtDur(r.finished - r.created) : "—"}</td>

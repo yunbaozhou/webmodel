@@ -118,10 +118,10 @@ def main():
 
         # ---- runs: list, filter, timeline with screenshots, playback
         go(page, "runs", "tbody tr")
-        page.select_option("select", "failed")
+        page.locator("[data-filters] select").first.select_option("failed")
         page.wait_for_timeout(500)
         only_failed = all("失敗" in t for t in page.locator("tbody tr .badge").all_inner_texts())
-        page.select_option("select", "")
+        page.locator("[data-filters] select").first.select_option("")
         page.fill("input[aria-label]", "flight_prices")
         page.keyboard.press("Enter")
         page.wait_for_timeout(500)
@@ -190,6 +190,43 @@ def main():
               page.locator(".rail .step").count() >= 3 and "會話歷史" in page.locator(".page").inner_text()
               and page.locator("a[href='#/sessions/history']").count() == 1, page.locator(".rail").inner_text()[:160])
         shot(page, "19-session-timeline")
+
+        # ---- saving the session as a workflow, from its history
+        page.get_by_role("button", name="存為工作流").click()
+        page.locator("[data-wf-name]").fill("from-history")
+        page.locator(".modal .btn.primary").click()
+        page.wait_for_function("() => location.hash.includes('#/workflows/from-history')", timeout=10000)
+        made = admin.get_workflow(name="from-history")
+        check("C34 a session in the history is saved as a draft workflow with one button",
+              made["status"] == "draft" and len(made["steps"]) >= 1, (made["status"], len(made["steps"])))
+        admin.admin("delete_workflow", name="from-history")
+
+        # ---- filters, the site switch and deleting records
+        go(page, "sessions/history", "[data-session-history] tbody tr")
+        total = admin.admin("search_sessions")["total"]
+        page.locator("[data-filters] select").first.select_option("failed_steps")
+        page.wait_for_timeout(700)
+        fewer = admin.admin("search_sessions", status="failed_steps")["total"]
+        shown = page.locator("[data-session-history] tbody tr").count() if fewer else 0
+        check("C35 the history list is narrowed with the filter row (status, person, time)",
+              fewer < total and shown == min(fewer, 25) and page.locator("[data-filters] select").count() >= 3, (total, fewer, shown))
+        page.get_by_role("button", name="清除篩選").click()
+        page.wait_for_selector("[data-session-history] tbody tr")
+        page.wait_for_timeout(400)
+        page.locator("[data-session-history] tbody input[type=checkbox]").first.check()
+        page.once("dialog", lambda d: d.accept())
+        page.get_by_role("button", name="刪除所選").click()
+        page.wait_for_timeout(900)
+        check("C36 selected records are deleted from the list", admin.admin("search_sessions")["total"] == total - 1, total)
+        sw = page.locator("[data-site-switch]")
+        host = sw.locator("option").nth(1).get_attribute("value")
+        sw.select_option(host)
+        go(page, "pages", "tbody[data-site]")
+        groups = page.locator("tbody[data-site]")
+        check("C37 page models are grouped by site, and the site switch in the top bar narrows the lists",
+              groups.count() == 1 and groups.first.get_attribute("data-site") == host and host in page.locator(".panel").inner_text(), groups.count())
+        shot(page, "20-pages-by-site")
+        page.locator("[data-site-switch]").select_option("")
 
         # ---- workflows: list, editor saves a draft without touching the published version, version compare
         go(page, "workflows", "tbody tr")

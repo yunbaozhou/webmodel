@@ -37,6 +37,7 @@ class Engine(SessionsMixin, HistoryMixin, ActionsMixin, ApprovalsMixin, Accounts
         self.metrics = Metrics()
         self.notifier = Notifier()
         self.sessions: dict[str, Session] = {}
+        self._resuming: dict[str, asyncio.Task] = {}                     # run id -> it is going on after its approval
         self._run_opts: dict[str, dict] = {}                             # run id -> options of that run (on_stuck)
         self._policy_cache: dict[tuple[str, str], dict | None] = {}     # (tenant, account) -> approval policy
         self._exploring: dict[tuple[str, str], asyncio.Task] = {}        # (tenant, page id) -> background exploration

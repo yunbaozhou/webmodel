@@ -34,8 +34,12 @@ INSTRUCTIONS = """webmodel turns web pages into a structured model so you can op
 3. act(session_id, steps=[...]) with several steps per call; ids refer to the page current when each step runs;
    "target":"visible label" works instead of "element". The result has the new model under "now".
    Add "expect": {"text": "成功"} to steps whose outcome matters.
-4. status needs_approval: a human must approve (tell the user the approval_id), then re-send the remaining steps with
-   approval_id. needs_human: a captcha/2FA needs a person; tell the user. Never try to bypass either.
+4. A risky step waits for a person's approval in the console; act and run_workflow wait for it and go on by themselves
+   when it is given. If the result is still needs_approval: say in one line that an approval is waiting, then call
+   wait_approval(approval_id) until it is decided (do NOT ask the user to confirm in chat; the console decision is the
+   confirmation). Approved: re-send the remaining steps with approval_id (a workflow run goes on by itself: get_run).
+   rejected: do not do it. needs_human: a captcha/2FA needs a person; tell the user. Never try to bypass any of these.
+   needs_agent (run_workflow): a step did not fit the page; look at `stuck` and `now`, then continue_run.
 5. On a new page with menus/tabs/dialogs you need: observe(session_id, explore=true) once.
    To collect data for analysis: extract_data(session_id) returns the page's records (table rows / result cards,
    with next-page and scroll loading); network_data(session_id) returns the JSON the page fetched from its server.

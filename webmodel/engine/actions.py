@@ -62,15 +62,35 @@ class ActionsMixin:
         return rep["ok"]
 
     async def act(self, p: S.Principal, sid: str, steps: list[dict], approval_id: str | None = None,
-                  stop_on_error: bool = True) -> dict:
+                  stop_on_error: bool = True, wait_s: float | None = None) -> dict:
+        """wait_s: how long this call waits for a person to decide an approval a step needs (default
+        WM_APPROVAL_WAIT). Approved in time, the steps go on in the same call: nobody has to tell the agent."""
         p.require("operator")
         s = self._owned(p, sid)
         if not isinstance(steps, list) or not steps:
             raise ValueError("steps must be a non-empty list")
         if len(steps) > self.s.max_steps_per_call:
             raise ValueError(f"too many steps ({len(steps)} > {self.s.max_steps_per_call})")
+        wait = self.s.approval_wait_s if wait_s is None else max(0.0, min(float(wait_s), 300.0))
         async with s.lock:
-            return await self._act_locked(s, steps, approval_id=approval_id, stop_on_error=stop_on_error)
+            rep = await self._act_locked(s, steps, approval_id=approval_id, stop_on_error=stop_on_error)
+        while rep["status"] == "needs_approval" and wait > 0:
+            aid, nxt = rep["approval"]["approval_id"], rep["next_index"]
+            decided = await self._await_decision(p.tenant, aid, wait)        # the session is free while we wait
+            if decided == "approved":
+                async with s.lock:
+                    more = await self._act_locked(s, steps[nxt:], approval_id=aid, stop_on_error=stop_on_error, start_index=nxt)
+                more["steps"] = rep["steps"][:-1] + more["steps"]
+                more["outputs"] = {**rep["outputs"], **more["outputs"]}
+                more["approved"] = [*rep.get("approved", []), aid]
+                rep = more
+            elif decided == "rejected":
+                rep.update(status="rejected", error="the approval was rejected: the action was not performed. Tell the user; "
+                                                    "do not try another way to do it.")
+                break
+            else:
+                break
+        return rep
 
     async def _act_locked(self, s: Session, steps: list[dict], *, approval_id: str | None = None, trusted: bool = False,
                           stop_on_error: bool = True, login_recovery: bool = True, start_index: int = 0) -> dict:

@@ -1,8 +1,8 @@
 import { useMemo, useState } from "react";
-import { ArrowLeft, RefreshCw, Search } from "lucide-react";
+import { ArrowLeft, ChevronDown, ChevronRight, RefreshCw, Search, Trash2 } from "lucide-react";
 import { admin, call } from "../api";
 import { t, useLang } from "../i18n";
-import { AuthImg, Badge, Btn, Empty, Loading, Panel, Tabs, Time, toast, useAsync, confirmDo } from "../ui";
+import { AuthImg, Badge, Btn, Empty, Loading, Panel, Pick, Tabs, Time, confirmDo, toast, useAsync, usePicked, useSite } from "../ui";
 import type { Me } from "../App";
 
 function Model({ p }: { p: any }) {
@@ -111,10 +111,22 @@ export function PagesView({ me, pageId }: { me: Me; pageId?: string }) {
   useLang();
   const [q, setQ] = useState("");
   const [tab, setTab] = useState<"pages" | "changes">("pages");
-  const { data, error } = useAsync<any[]>(() => call("list_pages"), [pageId]);
+  const [site] = useSite();
+  const [shut, setShut] = useState<Set<string>>(new Set());
+  const picked = usePicked();
+  const { data, error, reload } = useAsync<any[]>(() => call("list_pages", { site: site || null }), [pageId, site]);
   const changes = useAsync<any[]>(() => (tab === "changes" ? admin("list_changes", { limit: 100 }) : Promise.resolve([])), [tab]);
   const rows = useMemo(() => (data || []).filter((p) => !q || (p.page_id + " " + (p.title || "")).toLowerCase().includes(q.toLowerCase())), [data, q]);
+  const groups = useMemo(() => {
+    const m = new Map<string, any[]>();
+    for (const p of rows) m.set(p.site, [...(m.get(p.site) || []), p]);
+    return [...m.entries()];
+  }, [rows]);
   if (pageId) return <Detail id={pageId} me={me} />;
+  const remove = () => confirmDo(`${t("刪除選中的")} ${picked.ids.size} ${t("個頁面模型？下次打開這些頁面時會重新學習和探索；工作流不受影響。")}`, async () => {
+    const r = await admin("delete_pages", { page_ids: [...picked.ids] });
+    toast(`${t("已刪除")} ${r.deleted} ${t("個")}`); picked.clear(); reload(true);
+  });
   return (
     <div className="page">
       <div className="panel">
@@ -125,18 +137,34 @@ export function PagesView({ me, pageId }: { me: Me; pageId?: string }) {
               <Search size={14} style={{ position: "absolute", left: 26, color: "var(--ink-3)" }} />
               <input value={q} onChange={(e) => setQ(e.target.value)} placeholder={t("按網址或標題篩選")} style={{ paddingLeft: 30, width: 320 }} aria-label={t("篩選頁面")} />
               <span className="muted num">{rows.length} / {data?.length ?? 0}</span>
+              {site && <span className="tag">{site}</span>}
+              <span className="grow" />
+              {me.role === "admin" && picked.ids.size > 0 && <Btn sm kind="danger" onClick={remove}><Trash2 size={13} />{t("刪除所選")}（{picked.ids.size}）</Btn>}
             </div>
             {!data ? <Loading error={error} /> : rows.length === 0 ? (
-              <Empty title={data.length ? t("沒有符合條件的頁面") : t("還沒有頁面模型")} hint={data.length ? undefined : t("agent 打開過的每個頁面都會在這裡留下模型：元素、定位器和隱藏的彈窗。")} />
+              <Empty title={data.length || site ? t("沒有符合條件的頁面") : t("還沒有頁面模型")} hint={data.length || site ? undefined : me.role === "admin" ? t("agent 打開過的每個頁面都會在這裡留下模型：元素、定位器和隱藏的彈窗。") : t("你的 agent 打開過的頁面會在這裡留下模型：元素、定位器和隱藏的彈窗。")} />
             ) : (
               <div className="table-wrap"><table>
-                <thead><tr><th>{t("頁面")}</th><th>{t("元素")}</th><th>{t("狀態數")}</th><th>{t("版本")}</th><th>{t("更新")}</th></tr></thead>
-                <tbody>{rows.map((p) => (
-                  <tr key={p.page_id} className="click" onClick={() => (location.hash = "#/pages/" + encodeURIComponent(p.page_id))}>
-                    <td><b>{p.title || "—"}</b><div className="muted mono truncate" style={{ maxWidth: 560 }}>{p.page_id}</div></td>
-                    <td className="num">{p.elements}</td><td className="num">{p.states}</td><td className="num">v{p.version}</td><td><Time ts={p.updated} /></td>
-                  </tr>
-                ))}</tbody>
+                <thead><tr>{me.role === "admin" && <th style={{ width: 28 }} />}<th>{t("頁面")}</th><th>{t("元素")}</th><th>{t("狀態數")}</th><th>{t("探索")}</th><th>{t("版本")}</th><th>{t("更新")}</th></tr></thead>
+                {groups.map(([host, items]) => {
+                  const ids = items.map((p) => p.page_id as string), open = !shut.has(host);
+                  return (
+                    <tbody key={host} data-site={host}>
+                      <tr className="group click" onClick={() => setShut((old) => { const n = new Set(old); if (n.has(host)) n.delete(host); else n.add(host); return n; })}>
+                        {me.role === "admin" && <td><Pick label={t("選擇這個站點的全部頁面")} checked={ids.every((i) => picked.has(i))} onChange={() => picked.all(ids)} /></td>}
+                        <td colSpan={6}>{open ? <ChevronDown size={13} /> : <ChevronRight size={13} />} <b>{host}</b> <span className="muted num">{items.length} {t("個頁面")}</span></td>
+                      </tr>
+                      {open && items.map((p) => (
+                        <tr key={p.page_id} className="click" onClick={() => (location.hash = "#/pages/" + encodeURIComponent(p.page_id))}>
+                          {me.role === "admin" && <td><Pick label={t("選擇")} checked={picked.has(p.page_id)} onChange={() => picked.toggle(p.page_id)} /></td>}
+                          <td><b>{p.title || "—"}</b><div className="muted mono truncate" style={{ maxWidth: 520 }}>{p.page_id.slice(host.length) || "/"}</div></td>
+                          <td className="num">{p.elements}</td><td className="num">{p.states}</td>
+                          <td className="muted">{p.explored ? t("已探索") : t("部分")}</td><td className="num">v{p.version}</td><td><Time ts={p.updated} /></td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  );
+                })}
               </table></div>
             )}
           </>

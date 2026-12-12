@@ -5,6 +5,7 @@ import copy
 import hashlib
 import time
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from .. import analyzer as A
 from .. import kb as K
@@ -22,6 +23,12 @@ def diff_pages(old: dict, new: dict) -> dict:
     a, b = names(old), names(new)
     return {"added": [f"{r} {n}" for r, n in sorted(b - a, key=str)][:50],
             "removed": [f"{r} {n}" for r, n in sorted(a - b, key=str)][:50]}
+
+
+def _host(url: str | None) -> str:
+    """'host' or 'host:port' of an address, the way page ids start."""
+    u = urlsplit(url or "")
+    return (u.hostname or "") + (f":{u.port}" if u.port else "")
 
 
 class PagesMixin:
@@ -99,8 +106,37 @@ class PagesMixin:
             self.notifier.notify("page_changed", tenant=p.tenant, page_id=pid, removed=len(missing))
         return res
 
-    def list_pages(self, p: S.Principal):
-        return self.db.list_pages(p.tenant)
+    def list_pages(self, p: S.Principal, site: str | None = None, q: str | None = None) -> list[dict]:
+        """Page models: the pages your own work (and your agents') had open; an admin sees all of the tenant."""
+        rows = self.db.list_pages(p.tenant, self._labels(p))
+        if site:
+            rows = [r for r in rows if r["site"] == site]
+        if q:
+            ql = q.lower()
+            rows = [r for r in rows if ql in r["page_id"].lower() or ql in (r.get("title") or "").lower()]
+        return rows
+
+    def site_index(self, p: S.Principal) -> list[dict]:
+        """The sites the caller's data is about, with how much there is of each (for the console's site switch)."""
+        sites: dict[str, dict] = {}
+        for r in self.list_pages(p):
+            sites.setdefault(r["site"], {"site": r["site"], "pages": 0, "workflows": 0})["pages"] += 1
+        for w in self.db.list_workflows(p.tenant):
+            host = _host(w.get("start_url"))
+            if host:
+                sites.setdefault(host, {"site": host, "pages": 0, "workflows": 0})["workflows"] += 1
+        return sorted(sites.values(), key=lambda x: (-x["pages"] - x["workflows"], x["site"]))
+
+    def delete_pages(self, p: S.Principal, page_ids: list[str]) -> dict:
+        """Forget page models (admin: they are shared). A page is learned and explored again on its next visit;
+        workflows keep working, they carry their own copy of the elements they use."""
+        p.require("admin")
+        done = [pid for pid in list(dict.fromkeys(page_ids or []))[:500] if self.db.delete_page(p.tenant, pid)]
+        for pid in done:
+            self._kb_cache.pop((p.tenant, pid), None)
+        if done:
+            self._audit(p, "delete_pages", {"count": len(done), "page_ids": done[:50]})
+        return {"deleted": len(done)}
 
     def page_model(self, p: S.Principal, pid: str) -> str:
         return K.to_text(self._kb(p, pid))

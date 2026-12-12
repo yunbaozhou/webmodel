@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Activity, Bell, CalendarClock, Database, FileSearch, KeyRound, LayoutDashboard, LogOut, Menu, MonitorPlay, Moon, ScrollText, Settings2, ShieldCheck, Sun, Users, Workflow, Languages, PanelsTopLeft, Bot } from "lucide-react";
 import { admin, auth, me as fetchMe, subscribe, WmEvent } from "./api";
 import { LANGS, setLang, t, useLang } from "./i18n";
-import { Btn, fmtTime, Toasts, toast } from "./ui";
+import { Btn, fmtTime, Toasts, toast, useAsync, useSite } from "./ui";
 import { Overview } from "./pages/Overview";
 import { Approvals } from "./pages/Approvals";
 import { Runs } from "./pages/Runs";
@@ -88,6 +88,23 @@ const EVENT_LINK: Record<string, (e: WmEvent) => string> = {
   approval_requested: () => "approvals", needs_human: (e) => (e.session_id ? `sessions/${e.session_id}` : "sessions"),
   run_failed: (e) => (e.run_id ? `runs/${e.run_id}` : "runs"), page_changed: () => "pages", schedule_failed: () => "schedules",
 };
+
+// Narrows every list to one website. The list comes from the pages and workflows the signed-in person can see.
+function SiteSwitch() {
+  useLang();
+  const [site, setSite] = useSite();
+  const sites = useAsync<any[]>(() => admin("site_index"), []);
+  const list = sites.data || [];
+  if (!list.length && !site) return null;
+  return (
+    <select className="site-switch" data-site-switch value={site} aria-label={t("站點")} title={t("只看一個站點的數據")}
+      onFocus={() => sites.reload(true)} onChange={(e) => setSite(e.target.value)}>
+      <option value="">{t("全部站點")}</option>
+      {site && !list.some((x) => x.site === site) && <option value={site}>{site}</option>}
+      {list.map((x) => <option key={x.site} value={x.site}>{x.site}</option>)}
+    </select>
+  );
+}
 
 export function App() {
   const lang = useLang();
@@ -219,6 +236,7 @@ export function App() {
         <header className="top">
           <button className="btn icon ghost menu-btn" aria-label={t("打開導航")} onClick={() => setMenu((m) => !m)}><Menu size={16} /></button>
           <h1><span className="truncate">{t(TITLES[section] || "")}</span></h1>
+          <SiteSwitch />
           <div ref={bellRef} className="row nowrap" style={{ position: "relative" }}>
             <Btn icon kind="ghost" title={t("語言")} onClick={() => { setLangMenu((v) => !v); setBell(false); }}><Languages size={16} /></Btn>
             {langMenu && (

@@ -1,7 +1,7 @@
 import { ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertTriangle, Ban, Check, CheckCircle2, ChevronLeft, ChevronRight, CircleDashed, Clock, Copy, Hand, Loader2, MinusCircle,
-  PencilLine, X, XCircle,
+  PencilLine, X, XCircle, Search as SearchIcon,
 } from "lucide-react";
 import { blobUrl } from "./api";
 import { t, useLang } from "./i18n";
@@ -290,4 +290,82 @@ export function Field({ label, children, wide }: { label: string; children: Reac
 
 export async function confirmDo(message: string, fn: () => Promise<unknown>) {
   if (window.confirm(message)) await fn();
+}
+
+
+// ---- one site at a time -------------------------------------------------------------------------------------------
+// Nearly everything in the console is about some website. The switch in the top bar narrows every list to one site.
+let siteNow = "";
+try { siteNow = sessionStorage.getItem("wm.site") || ""; } catch { /* storage is not available: the choice lasts until reload */ }
+const siteSubs = new Set<() => void>();
+export function useSite(): [string, (s: string) => void] {
+  const [, tick] = useState(0);
+  useEffect(() => {
+    const h = () => tick((x) => x + 1);
+    siteSubs.add(h);
+    return () => { siteSubs.delete(h); };
+  }, []);
+  return [siteNow, (v: string) => {
+    siteNow = v;
+    try { sessionStorage.setItem("wm.site", v); } catch { /* see above */ }
+    siteSubs.forEach((h) => h());
+  }];
+}
+export function hostOf(url?: string | null): string {
+  try { const u = new URL(url || ""); return u.host; } catch { return ""; }
+}
+
+// ---- the filter row every list shares ------------------------------------------------------------------------------
+export type Flt = { q: string; status: string; user: string; range: string };
+export const noFlt: Flt = { q: "", status: "", user: "", range: "" };
+const RANGES: [string, string, number][] = [["", "全部時間", 0], ["1d", "最近 24 小時", 86400], ["7d", "最近 7 天", 7 * 86400], ["30d", "最近 30 天", 30 * 86400]];
+export function sinceOf(range: string): number | null {
+  const sec = RANGES.find((r) => r[0] === range)?.[2] || 0;
+  return sec ? Math.floor(Date.now() / 1000) - sec : null;
+}
+export function FilterBar({ value, onChange, statuses, people, placeholder, children }: {
+  value: Flt; onChange: (f: Flt) => void; statuses?: [string, string][]; people?: string[]; placeholder: string; children?: ReactNode;
+}) {
+  const [q, setQ] = useState(value.q);
+  const [site] = useSite();
+  const active = !!(value.q || value.status || value.user || value.range);
+  return (
+    <form className="row filters" data-filters onSubmit={(e) => { e.preventDefault(); onChange({ ...value, q: q.trim() }); }}>
+      <div className="row nowrap" style={{ position: "relative" }}>
+        <SearchIcon size={14} style={{ position: "absolute", left: 10, color: "var(--ink-3)" }} />
+        <input value={q} onChange={(e) => setQ(e.target.value)} placeholder={placeholder} style={{ paddingLeft: 30, width: 240 }} aria-label={t("搜索")} />
+      </div>
+      {statuses && (
+        <select value={value.status} onChange={(e) => onChange({ ...value, status: e.target.value })} aria-label={t("狀態")}>
+          {statuses.map(([k, label]) => <option key={k} value={k}>{t(label)}</option>)}
+        </select>
+      )}
+      {people && people.length > 1 && (
+        <select value={value.user} onChange={(e) => onChange({ ...value, user: e.target.value })} aria-label={t("發起人")}>
+          <option value="">{t("所有人")}</option>
+          {people.map((u) => <option key={u} value={u}>{u.replace(/\(u_\w+\)$/, "")}</option>)}
+        </select>
+      )}
+      <select value={value.range} onChange={(e) => onChange({ ...value, range: e.target.value })} aria-label={t("時間")}>
+        {RANGES.map(([k, label]) => <option key={k} value={k}>{t(label)}</option>)}
+      </select>
+      {children}
+      {site && <span className="tag" title={t("頂部的站點切換正在生效")}>{site}</span>}
+      {active && <Btn sm kind="ghost" onClick={() => { setQ(""); onChange(noFlt); }}>{t("清除篩選")}</Btn>}
+    </form>
+  );
+}
+
+// ---- picking rows to delete -----------------------------------------------------------------------------------------
+export function usePicked() {
+  const [ids, setIds] = useState<Set<string>>(new Set());
+  return {
+    ids, clear: () => setIds(new Set()),
+    has: (id: string) => ids.has(id),
+    toggle: (id: string) => setIds((old) => { const n = new Set(old); if (n.has(id)) n.delete(id); else n.add(id); return n; }),
+    all: (list: string[]) => setIds((old) => (list.every((i) => old.has(i)) ? new Set() : new Set(list))),
+  };
+}
+export function Pick({ checked, onChange, label }: { checked: boolean; onChange: () => void; label: string }) {
+  return <input type="checkbox" checked={checked} aria-label={label} onClick={(e) => e.stopPropagation()} onChange={onChange} />;
 }
