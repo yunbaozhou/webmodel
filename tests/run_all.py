@@ -83,8 +83,13 @@ def show_server_errors(log: Path, blocks: int = 3, lines: int = 45) -> None:
     if not starts:
         say("(no exception in the service log)")
     for i in starts:
+        end = next((k for k in range(i + 1, min(len(text), i + 400)) if text[k][:1] not in (" ", "")), len(text) - 1)
+        block = text[i:end + 1]
+        # the frames inside this project say where it happened; the library frames around them are noise
+        own = [k for k, line in enumerate(block) if "site-packages" not in line and line.lstrip().startswith("File ")]
+        keep = sorted({0, len(block) - 1} | {k for o in own for k in (o, o + 1)})
         say(f"-- service log, line {i + 1}:")
-        say("\n".join(text[max(0, i - 2): i + lines]))
+        say("\n".join([*text[max(0, i - 2): i], *(block[k] for k in keep if k < len(block))][:lines]))
 
 
 def main() -> int:
@@ -120,7 +125,7 @@ def main() -> int:
             env[var] = out.stdout.strip().splitlines()[-1].split()[-1]
         server = subprocess.Popen([PY, "-m", "webmodel", "serve", "--port", str(port)], cwd=str(ROOT),
                                   env=dict(env, WM_ALLOWED_HOSTS=f"127.0.0.1:{demo_port},127.0.0.1:{aux_port}",
-                                           WM_LOG_JSON="1"),
+                                           WM_LOG_JSON="1", WM_ON_STUCK="fail"),   # runs fail at once unless a test asks to pause
                                   stdout=open(logs / "server.log", "wb"), stderr=subprocess.STDOUT)
         for _ in range(120):
             if healthy(port) or server.poll() is not None:

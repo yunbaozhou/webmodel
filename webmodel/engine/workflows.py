@@ -16,13 +16,13 @@ class WorkflowsMixin:
 
     def save_workflow(self, p: S.Principal, name: str, session_id: str | None = None, steps: list[dict] | None = None,
                       start_url: str | None = None, params: dict[str, str] | None = None, description: str = "",
-                      success: dict | None = None, publish: bool = False) -> dict:
+                      success: dict | None = None, publish: bool = False, secret_params: list[str] | None = None) -> dict:
         p.require("operator")
         if publish:
             p.require("admin")
         if not re.fullmatch(r"[\w一-鿿.-]{1,80}", name):
             raise ValueError("workflow name: letters, digits, Chinese, _ . - only")
-        secret_params: set[str] = set()
+        secret_params: set[str] = set(secret_params or [])
         if session_id:
             s = self._owned(p, session_id)
             steps = copy.deepcopy(s.history)

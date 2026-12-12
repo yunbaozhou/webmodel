@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import time
 
 from .. import executor as X
@@ -14,8 +15,12 @@ class RunsMixin:
 
     async def run_workflow(self, p: S.Principal, name: str, params: dict | None = None, version: int | None = None,
                            background: bool = False, keep_session: bool = False, login_state: str | None = None,
-                           _kind: str = "workflow") -> dict:
+                           _kind: str = "workflow", on_stuck: str | None = None) -> dict:
+        """on_stuck: what to do when a step fails. 'pause' keeps the browser where it is and hands the run to the agent
+        (status needs_agent, see continue_run); 'fail' ends the run. Default: WM_ON_STUCK."""
         p.require("operator")
+        if on_stuck not in (None, "pause", "fail"):
+            raise ValueError("on_stuck: 'pause' or 'fail'")
         wf = self.get_workflow(p, name, version)
         if wf.get("status") == "disabled":
             raise ValueError(f"workflow {name} is disabled")
@@ -28,6 +33,7 @@ class RunsMixin:
         rid = self.db.create_run(p.tenant, p.label, _kind, f"{name}@v{wf['version']}", shown)
         self._audit(p, "run_workflow", {"name": name, "version": wf["version"], "params": shown,
                                         "background": background}, run_id=rid)
+        self._run_opts[rid] = {"on_stuck": on_stuck or self.s.on_stuck}
         coro = self._execute_run(p, rid, wf, params, red, keep_session, login_state)
         if background:
             t = asyncio.create_task(coro)
@@ -89,14 +95,42 @@ class RunsMixin:
                 status = "failed"
                 rep["ok"] = False
                 rep["error"] = f"workflow success check failed: {why}"
-        run_status = {"ok": "succeeded", "failed": "failed"}.get(status, status)
+        run_status = {"ok": "succeeded", "failed": "failed", "error": "failed"}.get(status, status)
+        prev = self.run_states.get(rid) or {}
+        opts = self._run_opts.get(rid) or {}
+        last = rep["steps"][-1] if rep["steps"] else {}
+        stuck = None
+        if (run_status == "failed" and last.get("status") == "error" and opts.get("on_stuck") == "pause"
+                and s.id in self.sessions and not s.page.is_closed()):
+            # A step did not go as the script expects. The page may simply differ from when the script was recorded:
+            # keep everything where it is and let the agent look, decide and carry on (continue_run).
+            run_status = "needs_agent"
+            stuck = {"step_index": last["i"], "step": self._clean(s, {k: v for k, v in steps[last["i"] - 1].items() if k != "el"}),
+                     "error": last.get("error")}
+        improved = None
+        if run_status == "succeeded" and prev.get("edits"):
+            improved = self._save_improved(p, wf, prev)
         result = {"outputs": rep["outputs"], "steps": rep["steps"], "url": s.page.url, "error": rep.get("error")}
+        if stuck:
+            result["stuck"] = stuck
+        if improved:
+            result["improved"] = improved
         upd = dict(status=run_status, result=result, trace=rep.get("trace"))
-        if run_status in ("needs_approval", "needs_human"):
+        if run_status in ("needs_approval", "needs_human", "needs_agent"):
             self.run_states[rid] = {"session_id": s.id, "steps": steps, "next": rep.get("next_index", 0),
                                     "workflow": wf, "principal": p, "outputs": rep["outputs"], "t0": t0,
-                                    "done": rep["steps"][:-1]}  # the paused step runs again on resume
+                                    "done": rep["steps"][:-1],  # the paused step runs again on resume
+                                    # what the steps look like as a script (placeholders, not values), kept in step with
+                                    # `steps` while an agent repairs the run; edits = what it changed so far
+                                    "tpl": prev.get("tpl") or [x for x in wf["steps"] if not x.get("auto")],
+                                    "edits": prev.get("edits", [])}
+            if stuck:
+                st = self.run_states[rid]
+                st.update(next=stuck["step_index"] - 1, done=rep["steps"], mark=len(s.history), since=time.time())
+                s.status, s.run_id, s.paused_run = "needs_agent", None, rid   # the agent's own steps are not the run's
         else:
+            self.run_states.pop(rid, None)
+            self._run_opts.pop(rid, None)
             upd["finished"] = time.time()
             if run_status == "failed":
                 upd["error"] = rep.get("error") or next((x.get("error") for x in rep["steps"] if x.get("error")), "failed")
@@ -111,7 +145,18 @@ class RunsMixin:
         for k in ("approval", "help", "trace", "error"):
             if rep.get(k):
                 out[k] = rep[k]
-        if run_status in ("needs_approval", "needs_human"):
+        if improved:
+            out["improved"] = improved
+        if stuck:
+            out.update(session_id=s.id, stuck=stuck, now=rep.get("now"), how=(
+                "The script does not fit the page at this step; the browser is still there. Look at `now`, decide, then "
+                f"continue_run(run_id='{rid}', action=...): 'retry' with a corrected `step` (e.g. the text the page really "
+                "shows); 'replace' with `steps` to do instead of it; 'skip' it; or do what is needed yourself with "
+                "act(session_id) and then 'resume' (optionally resume_at=<step number>). cancel_run gives up. Prefer a correction "
+                "that holds for every run (a text the page always shows), not one tied to this run's values. When the run "
+                f"then succeeds, your changes are saved as a new draft of the workflow. Unattended for {self.s.agent_wait_s} s "
+                "= the run fails."))
+        elif run_status in ("needs_approval", "needs_human"):
             out["session_id"] = s.id
             out["resume"] = f"resume_run(run_id='{rid}')"
         elif keep_session:
@@ -120,6 +165,70 @@ class RunsMixin:
         else:
             await self._close(s.id)
         return out
+
+    def _save_improved(self, p: S.Principal, wf: dict, st: dict) -> dict | None:
+        """The run got through after an agent changed the script: keep the changed script as a new draft."""
+        try:
+            tpl = copy.deepcopy(st["tpl"])
+            for x in tpl:
+                x.pop("secret_param", None)
+            saved = self.save_workflow(st["principal"], wf["name"], steps=tpl, start_url=wf["start_url"],
+                                       description=wf.get("description", ""), success=wf.get("success"),
+                                       secret_params=wf.get("secret_params"))
+            return {"workflow": wf["name"], "draft_version": saved["version"], "based_on": wf["version"], "changes": st["edits"],
+                    "note": "saved as a draft; an admin compares it with the published version and publishes it"}
+        except Exception as e:  # noqa: BLE001      (the run itself succeeded; say why the draft could not be kept)
+            return {"workflow": wf["name"], "draft_version": None, "changes": st["edits"], "error": str(e)[:300]}
+
+    async def continue_run(self, p: S.Principal, rid: str, action: str, step: dict | None = None,
+                           steps: list[dict] | None = None, resume_at: int | None = None) -> dict:
+        """Carry on a run that stopped at a step the page did not fit (status needs_agent).
+        retry: run `step` in place of the stuck one.  replace: run `steps` in place of it.  skip: leave it out.
+        resume: the agent has done what was needed with act(session_id); go on with the step after the stuck one,
+        or with step number resume_at. The script as changed here becomes a new draft when the run succeeds."""
+        p.require("operator")
+        run = self._run_owned(p, rid)
+        st = self.run_states.get(rid)
+        if not st or run["status"] != "needs_agent":
+            raise ValueError(f"run {rid} is not waiting for an agent (status {run['status']})")
+        s = self.sessions.get(st["session_id"])
+        if not s:
+            raise ValueError("the run's browser session has expired; start the run again")
+        idx, mat, tpl = st["next"], st["steps"], st["tpl"]
+        if action == "retry":
+            if not isinstance(step, dict) or step.get("action") not in X.ACTIONS:
+                raise ValueError("retry needs `step`: the corrected step, e.g. {'action': 'wait_for', 'value': '2份早餐'}")
+            new, drop = [step], 1
+        elif action == "replace":
+            if not steps or any(not isinstance(x, dict) or x.get("action") not in X.ACTIONS for x in steps):
+                raise ValueError("replace needs `steps`: what to do instead of the stuck step")
+            new, drop = list(steps), 1
+        elif action == "skip":
+            new, drop = [], 1
+        elif action == "resume":
+            target = (resume_at - 1) if resume_at else idx + 1
+            if not idx < target <= len(mat):
+                raise ValueError(f"resume_at must be a step number from {idx + 2} to {len(mat) + 1}")
+            new, drop = None, target - idx
+        else:
+            raise ValueError("action: retry | replace | skip | resume")
+        async with s.lock:
+            if new is None:     # what the agent did by hand since the run stopped takes the place of the dropped steps
+                done = [{k: v for k, v in h.items() if k != "secret_param"} for h in copy.deepcopy(s.history[st["mark"]:])]
+                mat[idx:idx + drop], tpl[idx:idx + drop] = [], done
+                change = {"at_step": idx + 1, "action": "resume", "dropped": drop, "done_by_agent": len(done)}
+            else:
+                mat[idx:idx + drop], tpl[idx:idx + drop] = copy.deepcopy(new), copy.deepcopy(new)
+                change = {"at_step": idx + 1, "action": action, "steps": [self._clean(s, x) for x in new]}
+            st["edits"] = st["edits"] + [change]
+            s.status, s.run_id, s.paused_run = "active", rid, None
+            self.db.update_run(rid, status="running")
+            self._audit(p, "continue_run", {"run_id": rid, **change}, s.id, rid)
+            # a script that was changed is no longer the one that was reviewed: risky steps wait for approval again
+            rep = await self._act_locked(s, mat[idx:], trusted=False, start_index=idx)
+        rep["outputs"] = {**st["outputs"], **rep["outputs"]}
+        rep["steps"] = st.get("done", []) + rep["steps"]
+        return await self._finish_run(st["principal"], rid, st["workflow"], s, mat, rep, False, st["t0"])
 
     def _run_owned(self, p: S.Principal, rid: str) -> dict:
         """A run can be resumed or cancelled by whoever started it, or by an admin of the tenant."""
@@ -147,6 +256,8 @@ class RunsMixin:
                 pend = [a for a in self.db.list_approvals(p.tenant, "pending") if a["run_id"] == rid]
                 raise ValueError("approval still pending" if pend else "approval was rejected; run cancelled")
             approval_id = appr[0]["id"]
+        if run["status"] == "needs_agent":
+            raise ValueError("this run waits for an agent's decision: use continue_run")
         self.run_states.pop(rid)
         s.status = "active"
         self.db.update_run(rid, status="running")

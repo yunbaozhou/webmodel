@@ -55,6 +55,7 @@ from .agent import (
     analyze_page,
     cancel_run,
     close_session,
+    continue_run,
     extract_data,
     find_elements,
     get_approval_policy,
@@ -87,7 +88,7 @@ from .context import engine, me
 AGENT_TOOLS = [open_session, observe, act, instruct, read_text, extract_data, network_data, screenshot, close_session,
                list_sessions,
                save_login_state, list_login_states, analyze_page, list_pages, get_page_model, find_elements, get_element,
-               save_workflow, list_workflows, get_workflow, run_workflow, get_run, list_runs, resume_run, cancel_run,
+               save_workflow, list_workflows, get_workflow, run_workflow, get_run, list_runs, resume_run, continue_run, cancel_run,
                get_workflow_script, list_approvals, wait_approval, get_approval_policy, list_files]
 
 ADMIN_TOOLS = [decide_approval, publish_workflow, workflow_versions, delete_workflow, put_secret, list_secrets,

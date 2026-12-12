@@ -483,5 +483,6 @@
  "agent 可以打開任何地址。只有 webmodel 自己的後台地址始終不能從會話裡打開。多人共用的服務器建議改成下面兩項之一。": "Agents can open any address. Only webmodel's own console address can never be opened from a session. On a server shared by several people, choose one of the two options below.",
  "每位同事一個 key。agent 的 key 由每個人在「我的 agent」裡自己創建：agent 需要的審批發給它的主人。": "One key per colleague. Everyone creates the keys of their agents under My agents; approvals an agent needs go to the person it works for.",
  "agent": "agent",
- "這一步只讀取頁面，畫面與上一步相同。": "This step only read the page; it looks the same as after the previous step."
+ "這一步只讀取頁面，畫面與上一步相同。": "This step only read the page; it looks the same as after the previous step.",
+ "等 agent 處理": "Waiting for the agent"
 }

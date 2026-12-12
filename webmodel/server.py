@@ -152,6 +152,8 @@ def build_app(host: str = "127.0.0.1"):
     app.add_exception_handler(PermissionError, _err(403))
     app.add_exception_handler(S.Blocked, _err(403))
     app.add_exception_handler(RuntimeError, _err(503))
+    from playwright.async_api import Error as BrowserError
+    app.add_exception_handler(BrowserError, _err(503))      # the browser gave up on a call: say so instead of a bare 500
 
     @app.get("/", include_in_schema=False)
     async def root():
