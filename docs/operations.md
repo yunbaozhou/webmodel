@@ -54,7 +54,12 @@ WM_ALLOWED_HOSTS=erp.mycorp.com,oa.mycorp.com webmodel serve --host 0.0.0.0 --po
 | `WM_EGRESS_PROXY` | 1 | 瀏覽器所有連接經過內置出口代理，在連接層再執行一遍網絡策略。設為 0 只在排查問題時用 |
 | `WM_UPSTREAM_PROXY` | 空 | 服務器需要經公司代理上網時填，如 `http://proxy.corp:3128`（出口代理會串到它後面） |
 | `WM_ALLOW_SELF` | 0 | 默認禁止會話打開 webmodel 自己的端口（管理台、API）。不要打開 |
-| `WM_APPROVAL_MODE` | risky | `off`：不審批；`risky`：刪除、支付、提交、審批、發送等需要審批；`writes`：所有提交類點擊都需要審批 |
+| `WM_BLOCK_PRIVATE` | 1（本機啟動腳本設為 0） | 不限制網站時：`1` 只放開公網，內網和本機地址要列在 `WM_ALLOWED_HOSTS`；`0` 所有地址都可訪問。管理台可改 |
+| `WM_AUTO_EXPLORE` | 1 | agent 第一次打開頁面時在後台探索它（見 agent-integration.md）。`0` 關閉 |
+| `WM_EXPLORE_BUDGET` | 25 | 一次後台探索最多用多少秒；沒試完的下次打開頁面時繼續 |
+| `WM_FAST_SETTLE_MS` | 60 | 步驟之間，頁面沒有任何動靜時只等這麼久（毫秒）；頁面在變化或有請求在途時仍等到它安靜下來。`0` 表示總是等滿 |
+| `WM_ADMIN_APPROVES` | 1 | 管理員可以代批發給別人的審批；`0` 只有 agent 的主人能批 |
+| `WM_APPROVAL_MODE` | risky | 沒有自己設過審批策略的用戶的默認值。 `off`：不審批；`risky`：刪除、支付、提交、審批、發送等需要審批；`writes`：所有提交類點擊都需要審批 |
 | `WM_RISKY_WORDS` | 空 | 追加高風險關鍵詞（正則片段），如 `结算\|核销` |
 | `WM_HEAL_MODE` | safe | `safe`：只讀和輸入類步驟自動修復，寫操作的修復要審批；`auto`：全部自動；`off`：不修復 |
 | `WM_DIALOG_POLICY` | dismiss | 瀏覽器 confirm/alert 的默認回應；步驟可以用 `"dialog":"accept"` 覆蓋 |
@@ -87,16 +92,23 @@ WM_ALLOWED_HOSTS=erp.mycorp.com,oa.mycorp.com webmodel serve --host 0.0.0.0 --po
 
 ### 運行中修改允許訪問的網站
 
-允許訪問哪些網站不需要改配置文件、不需要重啟：管理員在管理台「系統 → 允許訪問的網站」裡選「不限制」或「只允許下面列出的網站」、
-編輯列表、保存，下一個請求和連接就按新策略執行（已經打開的會話也一樣）。也可以用接口：`POST /v1/admin/call`，
-工具 `get_network_policy`、`set_network_policy {restrict, hosts, subresource_policy}`、`reset_network_policy`。
+允許訪問哪些網站不需要改配置文件、不需要重啟：管理員在管理台「系統 → 允許訪問的網站」裡三選一、編輯列表、保存，
+下一個請求和連接就按新策略執行（已經打開的會話也一樣）。也可以用接口：`POST /v1/admin/call`，
+工具 `get_network_policy`、`set_network_policy {scope, hosts, subresource_policy}`、`reset_network_policy`。
+
+| 選項 | `scope` | 能訪問什麼 |
+|---|---|---|
+| 不限制 | `all` | 所有地址，包括內網和本機。本機安裝的默認值 |
+| 只允許公網網站 | `public` | 公網網站，加上列表裡的內網或本機地址 |
+| 只允許下面列出的網站 | `listed` | 只有列表裡的網站。服務器部署的建議值 |
 
 - 保存後的策略存在數據庫裡，**從此優先於環境變量**，重啟後仍然有效；「恢復為啟動配置」刪除它，回到上面三個環境變量的值。
 - 只有 admin 能看和改；每次修改記入審計日誌（事件 `network_policy_changed`，含修改前後的值）。agent 用的 operator key 改不了。
 - 策略是整個服務的（所有租戶共用一個）。
-- 「不限制」只放開公網網站。內網、回環、雲元數據地址仍然要明確列出才能訪問，webmodel 自己的端口永遠不能從會話裡打開。
-- 不限制意味著 agent（以及它讀到的網頁內容裡可能夾帶的指令）可以把頁面上的數據發到任何公網網站。處理內部數據的團隊服務器
-  建議選「只允許下面列出的網站」；本機試用默認不限制。
+- 三個選項下，webmodel 自己的端口都不能從會話裡打開（否則 agent 可以打開管理台批准自己的操作）。
+- 「不限制」連內網、回環和雲主機的元數據地址也放開。agent（以及它讀到的網頁內容裡可能夾帶的指令）可以訪問這些地址，
+  也可以把頁面上的數據發到任何網站。多人共用或處理內部數據的服務器請選後兩項之一；本機試用默認不限制。
+- 開了「虛擬 IP」模式的代理軟件（Clash、Surge 等）會把所有域名解析到 198.18.0.0/15，這個網段不算內網。
 
 ## 3. 安全模型
 

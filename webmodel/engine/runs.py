@@ -126,7 +126,7 @@ class RunsMixin:
         run = self.db.get_run(p.tenant, rid)
         if not run:
             raise ValueError("no such run")
-        if p.role != "admin" and run.get("user") != p.label:
+        if not self._sees_label(p, run.get("user")):
             raise PermissionError("this run belongs to another user; only they or an admin can resume or cancel it")
         return run
 
@@ -142,7 +142,7 @@ class RunsMixin:
         if not s:
             raise ValueError("the run's browser session has expired; start the run again")
         if approval_id is None and run["status"] == "needs_approval":
-            appr = [a for a in self.db.list_approvals(p.tenant, "approved") if a["run_id"] == rid]
+            appr = [a for a in self.db.list_approvals(p.tenant, "approved", 1000) if a["run_id"] == rid]
             if not appr:
                 pend = [a for a in self.db.list_approvals(p.tenant, "pending") if a["run_id"] == rid]
                 raise ValueError("approval still pending" if pend else "approval was rejected; run cancelled")
@@ -190,7 +190,7 @@ class RunsMixin:
             raise ValueError("no such run")
         if r.get("kind") == "session":
             # the history of an ad-hoc session belongs to whoever opened it; admins see all of the tenant
-            if p.role != "admin" and r.get("user") != p.label:
+            if not self._sees_label(p, r.get("user")):
                 raise ValueError("no such run")
             sid = (r.get("params") or {}).get("session_id")
             if sid in self.sessions:

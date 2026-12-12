@@ -43,16 +43,16 @@ function Request({ a, me, onDone }: { a: any; me: Me; onDone: () => void }) {
             </div>
           )}
           <details><summary className="muted" style={{ cursor: "pointer" }}>{t("步驟詳情")}</summary><div style={{ marginTop: 8 }}><Json value={step} /></div></details>
-          {me.role === "admin" ? (
+          {a.can_decide || mine ? (
             <div className="col">
               <input value={note} onChange={(e) => setNote(e.target.value)} placeholder={t("備註（可選，會記入審計）")} aria-label={t("備註")} />
               <div className="row">
                 <Btn kind="primary" disabled={mine} onClick={() => decide(true)}>{t("批准")}</Btn>
                 <Btn kind="danger" onClick={() => decide(false)}>{t("拒絕")}</Btn>
-                {mine && <span className="muted">{t("這是你自己發起的操作，需要另一位管理員批准。")}</span>}
+                {mine && <span className="muted">{t("這是用你自己的 key 發起的操作，要由管理員批准。給 agent 建一把它自己的 key（「我的 agent」），之後它的審批就由你決定。")}</span>}
               </div>
             </div>
-          ) : <span className="muted">{t("只有管理員可以批准或拒絕。")}</span>}
+          ) : <span className="muted">{t("由這個 agent 的主人或管理員決定。")}</span>}
         </div>
         <div className="panel-body">
           <div className="shot-frame" style={{ cursor: "zoom-in" }} onClick={() => setZoom(true)}>

@@ -27,7 +27,7 @@ class Session:
     page_id: str = ""
     synced_url: str = ""
     fp: str = ""
-    status: str = "active"  # active | needs_human | needs_approval
+    status: str = "active"  # active | needs_human | needs_approval | approved | rejected (decided, agent not back yet)
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     redactor: S.Redactor = field(default_factory=S.Redactor)
     dialogs: list[dict] = field(default_factory=list)
@@ -43,5 +43,7 @@ class Session:
     hist_id: str | None = None
     hist_n: int = 0                                   # last step number handed out
     log: list[dict] = field(default_factory=list)
+    last_trigger: tuple | None = None                  # (page id, element id) of the click that just ran on this page
+    internal: bool = False                             # opened by the service itself (a workflow run), not by an agent
     waited_empty: set = field(default_factory=set)    # addresses where we already waited for a late render
     net_bytes: int = 0

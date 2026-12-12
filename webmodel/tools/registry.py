@@ -8,15 +8,18 @@ from pydantic import BaseModel, create_model
 
 from .admin import (
     check_page,
+    create_agent,
     create_schedule,
     create_user,
     decide_approval,
     delete_schedule,
     delete_secret,
     delete_workflow,
+    disable_agent,
     disable_user,
     get_network_policy,
     get_page,
+    list_agents,
     list_audit,
     list_changes,
     list_schedules,
@@ -29,14 +32,17 @@ from .admin import (
     purge_old_data,
     put_secret,
     remote_control,
+    reset_approval_policy,
     reset_network_policy,
     rollback_page,
+    rotate_agent_key,
     rotate_user_key,
     run_schedule_now,
     search_approvals,
     search_audit,
     search_runs,
     search_sessions,
+    set_approval_policy,
     set_network_policy,
     set_schedule_enabled,
     set_site,
@@ -51,6 +57,7 @@ from .agent import (
     close_session,
     extract_data,
     find_elements,
+    get_approval_policy,
     get_element,
     get_page_model,
     get_run,
@@ -73,6 +80,7 @@ from .agent import (
     save_login_state,
     save_workflow,
     screenshot,
+    wait_approval,
 )
 from .context import engine, me
 
@@ -80,14 +88,15 @@ AGENT_TOOLS = [open_session, observe, act, instruct, read_text, extract_data, ne
                list_sessions,
                save_login_state, list_login_states, analyze_page, list_pages, get_page_model, find_elements, get_element,
                save_workflow, list_workflows, get_workflow, run_workflow, get_run, list_runs, resume_run, cancel_run,
-               get_workflow_script, list_approvals, list_files]
+               get_workflow_script, list_approvals, wait_approval, get_approval_policy, list_files]
 
 ADMIN_TOOLS = [decide_approval, publish_workflow, workflow_versions, delete_workflow, put_secret, list_secrets,
                delete_secret, set_site, list_sites, create_schedule, list_schedules, set_schedule_enabled,
                run_schedule_now, delete_schedule, list_audit, list_changes, page_versions, rollback_page, remote_control, check_page,
                list_users, create_user, disable_user, rotate_user_key, purge_old_data,
                overview, system_info, search_runs, search_approvals, search_audit, get_page, update_workflow,
-               get_network_policy, set_network_policy, reset_network_policy, search_sessions]
+               get_network_policy, set_network_policy, reset_network_policy, search_sessions,
+               list_agents, create_agent, disable_agent, rotate_agent_key, set_approval_policy, reset_approval_policy]
 
 TOOLS = AGENT_TOOLS
 
@@ -98,11 +107,13 @@ ADMIN_BY_NAME = {f.__name__: f for f in ADMIN_TOOLS}
 VIEWER_OK = {"list_sessions", "list_login_states", "list_pages", "get_page_model", "find_elements", "get_element",
              "list_workflows", "get_workflow", "get_run", "list_runs", "list_approvals", "list_files",
              "get_workflow_script", "list_changes", "page_versions", "workflow_versions", "list_schedules",
-             "overview", "search_runs", "search_approvals", "get_page", "search_sessions"}
+             "overview", "search_runs", "search_approvals", "get_page", "search_sessions", "get_approval_policy"}
 
 
 # console tools that operators may use too (everything else under /v1/admin needs the admin role)
-OPERATOR_OK = {"update_workflow"}
+# The engine checks the rest: who owns the agent, whose approval it is, that the caller is a person and not an agent.
+OPERATOR_OK = {"update_workflow", "decide_approval", "remote_control", "list_agents", "create_agent", "disable_agent",
+               "rotate_agent_key", "set_approval_policy", "reset_approval_policy"}
 
 
 def args_model(fn) -> type[BaseModel]:

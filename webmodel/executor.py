@@ -22,6 +22,9 @@ ACTIONS = {"click", "dblclick", "hover", "fill", "type", "select", "check", "unc
            "upload", "download", "goto", "back", "reload", "wait", "wait_for", "scroll", "scroll_until",
            "extract_text", "extract_table", "extract_list", "assert_text"}
 
+# actions that look at the page without changing it
+READ_ONLY = {"extract_text", "extract_table", "extract_list", "assert_text"}
+
 # --------------------------------------------------------------------------- errors
 class StepError(RuntimeError):
     def __init__(self, msg: str, rec: dict | None = None, kind: str = "error"):

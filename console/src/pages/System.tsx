@@ -8,16 +8,17 @@ import type { Me } from "../App";
 function NetworkPolicy() {
   useLang();
   const { data, error, reload } = useAsync<any>(() => admin("get_network_policy"), []);
-  const [f, setF] = useState<{ restrict: boolean; hosts: string; sub: string } | null>(null);
+  const [f, setF] = useState<{ scope: string; hosts: string; sub: string } | null>(null);
   const [busy, setBusy] = useState(false);
   if (!data) return <Panel title={t("允許訪問的網站")}><Loading error={error} /></Panel>;
-  const cur = { restrict: !!data.restrict, hosts: (data.hosts as string[]).join("\n"), sub: data.subresource_policy as string };
+  const cur = { scope: data.scope as string, hosts: (data.hosts as string[]).join("\n"), sub: data.subresource_policy as string };
   const v = f || cur;
-  const dirty = v.restrict !== cur.restrict || v.hosts.trim() !== cur.hosts.trim() || v.sub !== cur.sub;
+  const listed = v.scope === "listed";
+  const dirty = v.scope !== cur.scope || v.hosts.trim() !== cur.hosts.trim() || v.sub !== cur.sub;
   const save = async () => {
     setBusy(true);
     try {
-      await admin("set_network_policy", { restrict: v.restrict, hosts: v.hosts.split(/[\n,，、\s]+/).filter(Boolean), subresource_policy: v.sub });
+      await admin("set_network_policy", { scope: v.scope, hosts: v.hosts.split(/[\n,，、\s]+/).filter(Boolean), subresource_policy: v.sub });
       setF(null); reload(); toast(t("已保存，立即生效（不用重啟）"));
     } catch (e: any) { toast(e?.message || String(e), true); } finally { setBusy(false); }
   };
@@ -25,18 +26,22 @@ function NetworkPolicy() {
   return (
     <Panel title={t("允許訪問的網站")}>
       <div className="col" data-network-policy>
-        <label className="choice"><input type="radio" name="np" checked={!v.restrict} onChange={() => setF({ ...v, restrict: false })} />
-          <span><b>{t("不限制")}</b><span className="muted"> · {t("可以打開任何公網網站")}</span></span></label>
-        <label className="choice"><input type="radio" name="np" checked={v.restrict} onChange={() => setF({ ...v, restrict: true })} />
+        <label className="choice"><input type="radio" name="np" checked={v.scope === "all"} onChange={() => setF({ ...v, scope: "all" })} />
+          <span><b>{t("不限制")}</b><span className="muted"> · {t("所有地址都可以訪問，包括內網和本機")}</span></span></label>
+        <label className="choice"><input type="radio" name="np" checked={v.scope === "public"} onChange={() => setF({ ...v, scope: "public" })} />
+          <span><b>{t("只允許公網網站")}</b><span className="muted"> · {t("內網和本機地址要在下面列出才能訪問")}</span></span></label>
+        <label className="choice"><input type="radio" name="np" checked={listed} onChange={() => setF({ ...v, scope: "listed" })} />
           <span><b>{t("只允許下面列出的網站")}</b><span className="muted"> · {t("其他網站一律拒絕")}</span></span></label>
-        <Field label={v.restrict ? t("允許的網站（每行一個）") : t("另外允許的內網或本機地址（每行一個）")}>
+        {v.scope !== "all" && <Field label={listed ? t("允許的網站（每行一個）") : t("另外允許的內網或本機地址（每行一個）")}>
           <textarea className="mono" rows={Math.min(10, Math.max(3, v.hosts.split("\n").length + 1))} value={v.hosts} spellCheck={false}
             placeholder={"erp.mycorp.com\n*.mycorp.com\n10.0.0.5:8443"} onChange={(e) => setF({ ...v, hosts: e.target.value })} />
-        </Field>
+        </Field>}
         <p className="faint" style={{ fontSize: 12, margin: 0 }}>
-          {v.restrict ? t("可以寫域名、*.域名、域名:端口或 IP，也可以直接粘貼網址。") : t("內網和本機地址默認禁止訪問。要讓 agent 操作公司內部系統或本機演示站，把它們列在這裡。")}
+          {listed ? t("可以寫域名、*.域名、域名:端口或 IP，也可以直接粘貼網址。")
+            : v.scope === "public" ? t("要讓 agent 操作公司內部系統或本機演示站，把它們列在這裡。")
+            : t("agent 可以打開任何地址。只有 webmodel 自己的後台地址始終不能從會話裡打開。多人共用的服務器建議改成下面兩項之一。")}
         </p>
-        {v.restrict && (
+        {listed && (
           <Field label={t("頁面裡的圖片、樣式和腳本")}>
             <select value={v.sub} onChange={(e) => setF({ ...v, sub: e.target.value })}>
               <option value="strict">{t("也必須來自列出的網站")}</option>
@@ -65,7 +70,6 @@ export function SystemView({ me }: { me: Me }) {
   const st = s.settings;
   const yes = (b: boolean) => (b ? t("是") : t("否"));
   const rows: [string, any, string?][] = [
-    [t("禁止訪問未列出的內網地址"), yes(st.block_private), "WM_BLOCK_PRIVATE"],
     [t("審批模式"), { off: t("不審批"), risky: t("高風險操作需要審批"), writes: t("所有提交類操作需要審批") }[st.approval_mode as string] || st.approval_mode, "WM_APPROVAL_MODE"],
     [t("審批綁定表單內容"), yes(st.approval_bind === "form"), "WM_APPROVAL_BIND"],
     [t("審批有效期"), fmtDur(st.approval_ttl_s), "WM_APPROVAL_TTL"],

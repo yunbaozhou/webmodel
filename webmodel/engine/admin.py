@@ -68,7 +68,8 @@ class AdminMixin:
 
     def _policy_now(self) -> dict:
         s = self.s
-        return {"restrict": bool(s.restrict_hosts), "hosts": list(s.allowed_hosts), "subresource_policy": s.subresource_policy}
+        return {"scope": S.policy_scope(s), "restrict": bool(s.restrict_hosts), "hosts": list(s.allowed_hosts),
+                "subresource_policy": s.subresource_policy, "block_private": bool(s.block_private)}
 
     def _load_network_policy(self) -> None:
         row = self.db.get_setting("network_policy")
@@ -76,7 +77,7 @@ class AdminMixin:
             return
         try:
             v = row["value"]
-            S.apply_network_policy(v["restrict"], S.normalize_hosts(v["hosts"]), v["subresource_policy"])
+            S.apply_network_policy(v["restrict"], S.normalize_hosts(v["hosts"]), v["subresource_policy"], v.get("block_private"))
         except Exception as e:          # a damaged row must not stop the service: fall back to the startup policy
             warn(f"stored network policy ignored: {e}")
 
@@ -86,21 +87,30 @@ class AdminMixin:
         row = self.db.get_setting("network_policy")
         return {**self._policy_now(), "source": "console" if row else "startup",
                 "updated": row["updated"] if row else None, "updated_by": row["updated_by"] if row else None,
-                "startup": self._startup_policy, "block_private": self.s.block_private}
+                "startup": self._startup_policy}
 
-    def set_network_policy(self, p: S.Principal, restrict: bool, hosts: list[str],
-                           subresource_policy: str = "strict") -> dict:
-        """Replace the network policy. In force for the next request and connection; nothing is restarted."""
+    def set_network_policy(self, p: S.Principal, restrict: bool | None, hosts: list[str],
+                           subresource_policy: str = "strict", scope: str | None = None) -> dict:
+        """Replace the network policy. In force for the next request and connection; nothing is restarted.
+        scope: 'all' = any address (internal ones too), 'public' = public sites plus the listed hosts,
+        'listed' = only the listed hosts. Without scope, restrict decides and internal addresses stay as they are."""
         p.require("admin")
         if subresource_policy not in ("strict", "public"):
             raise ValueError("subresource_policy must be 'strict' or 'public'")
+        if scope is not None and scope not in ("all", "public", "listed"):
+            raise ValueError("scope must be 'all', 'public' or 'listed'")
+        if scope is None and restrict is None:
+            raise ValueError("give scope ('all', 'public' or 'listed')")
+        block_private = self.s.block_private or bool(restrict)
+        if scope is not None:
+            restrict, block_private = scope == "listed", scope != "all"
         hosts = S.normalize_hosts(hosts)
         if restrict and not hosts:
             raise ValueError("list at least one site before turning the restriction on (otherwise nothing could be opened)")
         before = self._policy_now()
-        new = {"restrict": bool(restrict), "hosts": hosts, "subresource_policy": subresource_policy}
+        new = {"restrict": bool(restrict), "hosts": hosts, "subresource_policy": subresource_policy, "block_private": block_private}
         self.db.put_setting("network_policy", new, p.label)
-        S.apply_network_policy(new["restrict"], hosts, subresource_policy)
+        S.apply_network_policy(new["restrict"], hosts, subresource_policy, block_private)
         self._audit(p, "network_policy_changed", {"before": before, "after": new})
         self.notifier.emit("system", p.tenant, what="network_policy")
         return self.network_policy(p)
@@ -111,7 +121,8 @@ class AdminMixin:
         before = self._policy_now()
         self.db.delete_setting("network_policy")
         sp = self._startup_policy
-        S.apply_network_policy(sp["restrict"], sp["hosts"], sp["subresource_policy"])
+        self.s.block_private = sp["block_private"]
+        S.apply_network_policy(sp["restrict"], sp["hosts"], sp["subresource_policy"], sp["block_private"])
         self._audit(p, "network_policy_changed", {"before": before, "after": sp, "reset": True})
         self.notifier.emit("system", p.tenant, what="network_policy")
         return self.network_policy(p)

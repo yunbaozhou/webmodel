@@ -57,7 +57,7 @@ def test_auth():
     check("A3 viewer can read", isinstance(viewer.list_workflows(), list))
     ok, msg = raises(lambda: viewer.open_session(url=DEMO + "/shop/login.html"), contains="403")
     check("A4 viewer cannot open sessions", ok, msg)
-    ok, msg = raises(lambda: op.admin("decide_approval", approval_id="a_x", approve=True), contains="403")
+    ok, msg = raises(lambda: op.admin("create_user", name="x", role="admin"), contains="403")
     check("A5 operator cannot use admin tools", ok, msg)
     names = {t["function"]["name"] for t in op.openai_tools()}
     check("A6 agent tool list has no admin tools", "decide_approval" not in names and "publish_workflow" not in names
@@ -654,6 +654,127 @@ def test_mobile_web_app():
     op.close_session(session_id=s["session_id"])
 
 
+# ------------------------------------------------------------------ X. a page is explored once, then known
+def test_auto_explore():
+    url = DEMO + "/lab/explore.html"
+    t0 = time.time()
+    s = op.open_session(url=url)
+    sid, pid, opened = s["session_id"], s["page_id"], time.time() - t0
+    check("X1 opening a page for the first time does not wait for its exploration",
+          opened < 4 and '"客户名称"' in s["model"] and "纳税人识别号" not in s["model"], (round(opened, 2), s["model"][-300:]))
+    page = {}
+    for _ in range(60):                         # the exploration runs in the background, in its own tabs
+        page = admin.admin("get_page", page_id=pid)
+        if page.get("explored"):
+            break
+        time.sleep(0.25)
+    took = time.time() - t0
+    names = {e.get("name") for e in page["elements"].values()}
+    check("X2 the background exploration finds what tabs, a collapsed section, a dropdown and a dialog hide",
+          page.get("explored") and {"纳税人识别号", "开户银行", "信用额度", "重点客户", "联系人姓名", "制造业"} <= names, sorted(n for n in names if n))
+    check("X3 it is quick: all triggers of the page within 8 s of opening it", took < 8, round(took, 2))
+    txt = op.read_text(session_id=sid)["text"]
+    check("X4 exploring never clicks a destructive control and never sends a write",
+          "danger=0" in txt and "处理人" not in names and page.get("explore_blocked_writes") in (None, []), (txt[-60:], page.get("explore_blocked_writes")))
+    m = op.observe(session_id=sid)["model"]
+    r = op.act(session_id=sid, steps=[{"action": "fill", "target": "纳税人识别号", "value": "91310000X"}])
+    check("X5 the agent's next call lists the hidden controls and can use one directly (the tab is clicked for it)",
+          "纳税人识别号" in m and r["ok"] and r["steps"][0].get("auto_clicked"), (m[-500:], r["steps"]))
+    # what only a real submission reveals is learned when an agent first gets there, and kept
+    r = op.act(session_id=sid, steps=[{"action": "fill", "target": "工单标题", "value": "打印机坏了"}, {"action": "click", "target": "下一步"}])
+    check("X6 a step that needs real data is taken by the agent; the controls behind it join the same page model",
+          r["ok"] and '"处理人"' in r["now"]["model"], r["steps"])
+    op.close_session(session_id=sid)
+    t0 = time.time()
+    s2 = op.open_session(url=url)
+    again = admin.admin("get_page", page_id=pid)
+    hidden = s2["model"].split("VISIBLE ELEMENTS:")[-1]
+    check("X7 the next session knows all of it at once: nothing is explored again",
+          "处理人" in hidden and "截止日期" in hidden and "纳税人识别号" in hidden and "下一步" in hidden
+          and len(again["states"]) == len(admin.admin("get_page", page_id=pid)["states"]) and time.time() - t0 < 4, hidden[-700:])
+    op.close_session(session_id=s2["session_id"])
+
+
+# ------------------------------------------------------------------ K. agent keys, owner approvals, per-user policy
+def test_agent_keys_and_owner_approval():
+    made = op.admin("create_agent", name="订单助手")
+    agent = WebModel(SRV, made["api_key"])
+    who = agent._req("GET", "/v1/me")
+    check("K1 a user creates a key for their own agent; the key is shown once and belongs to them",
+          made["role"] == "agent" and made["owner"] and made["api_key"].startswith("wm_")
+          and [a["name"] for a in op.admin("list_agents")] == ["订单助手"] and who["role"] == "agent" and who["owner"] == made["owner"], made | {"api_key": "…"})
+    bad = [raises(lambda: agent.admin("create_agent", name="x")), raises(lambda: agent.admin("set_approval_policy", mode="off")),
+           raises(lambda: agent.admin("list_agents")), raises(lambda: viewer.admin("create_agent", name="x"))]
+    check("K2 an agent key cannot create keys or change the approval policy; a viewer cannot either",
+          all(ok and "403" in m for ok, m in bad), bad)
+
+    s = agent.open_session(url=DEMO + "/lab/risk.html")
+    sid = s["session_id"]
+    steps = [{"action": "fill", "target": "收货备注", "value": "放门口"}, {"action": "press", "target": "收货备注", "value": "Enter"}]
+    r = agent.act(session_id=sid, steps=steps)
+    aid = r["approval"]["approval_id"]
+    mine = op.admin("search_approvals", status="pending")["items"]
+    row = next((a for a in mine if a["id"] == aid), None)
+    check("K3 the approval an agent needs goes to the person it works for, who also sees the agent's session",
+          r["status"] == "needs_approval" and row and row["can_decide"] is True
+          and any(x["session_id"] == sid and x["status"] == "needs_approval" for x in op.list_sessions()), (r["steps"], row))
+    ok1, m1 = raises(lambda: agent.admin("decide_approval", approval_id=aid, approve=True))
+    other = admin.admin("create_user", name="another-person", role="operator")
+    stranger = WebModel(SRV, other["api_key"])
+    ok2, m2 = raises(lambda: stranger.admin("decide_approval", approval_id=aid, approve=True))
+    check("K4 the agent cannot approve itself, and another user neither sees nor decides it",
+          ok1 and "403" in m1 and ok2 and not any(a["id"] == aid for a in stranger.admin("search_approvals")["items"])
+          and not any(x["session_id"] == sid for x in stranger.list_sessions()), (m1, m2))
+    w = agent.wait_approval(approval_id=aid, timeout_s=1)
+    import threading
+    got = {}
+    th = threading.Thread(target=lambda: got.update(agent.wait_approval(approval_id=aid, timeout_s=30)))
+    t0 = time.time()
+    th.start()
+    time.sleep(0.5)
+    op.admin("decide_approval", approval_id=aid, approve=True, note="可以")
+    th.join(20)
+    st = next(x["status"] for x in op.list_sessions() if x["session_id"] == sid)
+    check("K5 the owner approves; the waiting agent hears at once and the session shows 'approved', not 'needs approval'",
+          w["status"] == "pending" and got.get("status") == "approved" and time.time() - t0 < 10 and st == "approved", (w, got, st))
+    r = agent.act(session_id=sid, steps=steps[1:], approval_id=aid)
+    st = next(x["status"] for x in op.list_sessions() if x["session_id"] == sid)
+    check("K6 the agent continues with the approval and the session is active again",
+          r["ok"] and "订单已提交" in agent.read_text(session_id=sid)["text"] and st == "active", (r["steps"], st))
+    tk = op.admin("remote_control", session_id=sid, op="scroll", y=10)
+    check("K7 the owner can take over their agent's session; the agent itself cannot",
+          tk["ok"] and raises(lambda: agent.admin("remote_control", session_id=sid, op="scroll", y=10), contains="403")[0], tk)
+    agent.close_session(session_id=sid)
+
+    # each person decides what their own agents may do without asking
+    pol = op.admin("set_approval_policy", mode="off")
+    s = agent.open_session(url=DEMO + "/lab/risk.html")
+    sid = s["session_id"]
+    r = agent.act(session_id=sid, steps=steps)
+    ev = [e for e in admin.admin("search_audit", session_id=sid, limit=20)["items"] if e["event"] == "step"]
+    check("K8 with the owner's policy 'off' the risky step runs straight through and the audit log marks it",
+          pol["mode"] == "off" and pol["custom"] and r["ok"] and "订单已提交" in agent.read_text(session_id=sid)["text"]
+          and any((e.get("detail") or {}).get("auto_approved") for e in ev), (r["steps"], ev[-1:]))
+    agent.close_session(session_id=sid)
+    host = DEMO.split("://")[1]
+    pol = op.admin("set_approval_policy", mode="off", sites={host: "writes"})
+    s = agent.open_session(url=DEMO + "/lab/risk.html")
+    r = agent.act(session_id=s["session_id"], steps=steps)
+    s2 = stranger.open_session(url=DEMO + "/lab/risk.html")
+    r2 = stranger.act(session_id=s2["session_id"], steps=steps)
+    check("K9 a per-site rule overrides the person's mode, and one person's policy does not touch another's",
+          pol["sites"] == {host: "writes"} and r["status"] == "needs_approval" and r2["status"] == "needs_approval"
+          and agent.get_approval_policy()["sites"] == {host: "writes"}, (r["steps"], r2["steps"]))
+    agent.close_session(session_id=s["session_id"])
+    stranger.close_session(session_id=s2["session_id"])
+    back = op.admin("reset_approval_policy")
+    dis = op.admin("disable_agent", agent_id=made["id"])
+    check("K10 the policy can be reset to the service default and a disabled agent key stops working",
+          back["custom"] is False and back["mode"] == back["default"] and dis["disabled"]
+          and raises(lambda: agent.list_sessions(), contains="401")[0], (back, dis))
+    admin.admin("disable_user", user_id=other["id"])
+
+
 def test_session_history():
     """What an agent did in a session it opened itself stays visible to that user after the session is gone."""
     def hist(c, **kw):
@@ -700,8 +821,10 @@ def test_session_history():
     check("H6 a password typed by the agent is not in the history", PASSWORD not in json.dumps(run, ensure_ascii=False)
           and "value" not in steps[1], steps[1])
     check("H7 a person taking over is recorded with their name", steps[5].get("by") == "boss" and "click" in steps[5].get("name", ""), steps[5])
-    pics = [shot(me, rid, x["i"]) for x in steps]
-    check("H8 every step has a screenshot the owner can open", all(x.get("shot") for x in steps)
+    shown = [x for x in steps if x["action"] != "extract_table"]       # a step that only read the page changed nothing
+    pics = [shot(me, rid, x["i"]) for x in shown]
+    check("H8 every step that could change the page has a screenshot the owner can open",
+          all(x.get("shot") for x in shown) and not steps[4].get("shot")
           and all(p.status_code == 200 and p.headers["content-type"] == "image/jpeg" and len(p.content) > 2000 for p in pics),
           [(p.status_code, len(p.content)) for p in pics])
 
@@ -766,10 +889,23 @@ def test_network_policy_runtime():
 
         v = admin.admin("set_network_policy", restrict=False, hosts=start["hosts"])
         ok, msg = raises(lambda: op.open_session(url=hidden))
-        check("P8 'no restriction' still refuses internal addresses that are not listed",
+        check("P8 restrict=false from an older caller keeps the rule for internal addresses",
               v["restrict"] is False and ok and "private/internal" in msg, msg)
         s = op.open_session(url=DEMO + "/shop/login.html")
         op.close_session(session_id=s["session_id"])
+
+        v = admin.admin("set_network_policy", scope="all", hosts=[])
+        s = op.open_session(url=hidden)
+        txt = op.read_text(session_id=s["session_id"])["text"]
+        op.close_session(session_id=s["session_id"])
+        ok, msg = raises(lambda: op.open_session(url=SRV + "/admin"))
+        check("P8b 'no restriction' opens every address, internal ones too; only the service itself stays closed",
+              v["scope"] == "all" and v["block_private"] is False and "INTERNAL-SECRET" in txt
+              and ok and "webmodel service itself" in msg, (v, msg))
+        v = admin.admin("set_network_policy", scope="public", hosts=start["hosts"])
+        ok, msg = raises(lambda: op.open_session(url=hidden))
+        check("P8c 'public only' refuses unlisted internal addresses again at once",
+              v["scope"] == "public" and ok and "private/internal" in msg, msg)
         ok, msg = raises(lambda: admin.admin("set_network_policy", restrict=True, hosts=[]))
         ok2, msg2 = raises(lambda: admin.admin("set_network_policy", restrict=True, hosts=["not a host"]))
         check("P9 a policy that would lock everything out, or a line that is not a site, is rejected with a reason",
@@ -779,7 +915,7 @@ def test_network_policy_runtime():
         back = admin.admin("reset_network_policy")
     ev = admin.admin("search_audit", event="network_policy_changed", limit=20)["items"]
     check("P10 reset returns to the startup configuration; every change is in the audit log",
-          back["source"] == "startup" and back["restrict"] is True and back["hosts"] == start["hosts"] and len(ev) >= 4
+          back["source"] == "startup" and back["scope"] == "listed" and back["hosts"] == start["hosts"] and len(ev) >= 4
           and admin.admin("system_info")["settings"]["restrict_hosts"] is True, {"back": back, "events": len(ev)})
     ok, msg = raises(lambda: op.open_session(url=hidden))
     check("P11 after the reset the unlisted site is refused again", ok and "403" in msg, msg)
@@ -791,7 +927,7 @@ if __name__ == "__main__":
                test_captcha_and_takeover, test_injection, test_heal_and_relogin, test_schedules_and_admin,
                test_approval_hardening, test_guard_redirects, test_network_policy_runtime, test_session_history,
                test_workflow_versions_and_runs, test_data_extraction,
-               test_real_world_patterns, test_mobile_web_app):
+               test_real_world_patterns, test_mobile_web_app, test_agent_keys_and_owner_approval, test_auto_explore):
         print(f"--- {fn.__name__}")
         try:
             fn()

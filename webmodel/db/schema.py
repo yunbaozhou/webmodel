@@ -4,7 +4,7 @@ from __future__ import annotations
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
   id TEXT PRIMARY KEY, name TEXT NOT NULL, tenant TEXT NOT NULL, role TEXT NOT NULL,
-  key_hash TEXT UNIQUE NOT NULL, created REAL, disabled INTEGER DEFAULT 0);
+  key_hash TEXT UNIQUE NOT NULL, created REAL, disabled INTEGER DEFAULT 0, owner TEXT);
 CREATE TABLE IF NOT EXISTS pages (
   tenant TEXT, page_id TEXT, version INTEGER, data TEXT, updated REAL, PRIMARY KEY (tenant, page_id));
 CREATE TABLE IF NOT EXISTS page_versions (
@@ -23,7 +23,7 @@ CREATE INDEX IF NOT EXISTS runs_t ON runs(tenant, created);
 CREATE TABLE IF NOT EXISTS approvals (
   id TEXT PRIMARY KEY, tenant TEXT, user TEXT, session_id TEXT, run_id TEXT, page_id TEXT, url TEXT,
   step TEXT, element TEXT, reason TEXT, shot TEXT, status TEXT, decided_by TEXT, decided REAL,
-  note TEXT, created REAL);
+  note TEXT, created REAL, owner TEXT);
 CREATE TABLE IF NOT EXISTS audit (
   id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, tenant TEXT, user TEXT, session_id TEXT, run_id TEXT,
   event TEXT, detail TEXT);

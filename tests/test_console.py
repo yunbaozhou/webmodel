@@ -151,7 +151,25 @@ def main():
         page.wait_for_timeout(1200)
         check("C11 clicking the live picture clicks the page (take-over)", "搜索：" in op.read_text(session_id=sid)["text"],
               op.read_text(session_id=sid)["text"][-80:])
+        kw = admin.get_element(page_id=op.observe(session_id=sid)["page_id"],
+                               element_id=next(l.split()[0] for l in op.observe(session_id=sid)["model"].splitlines() if '"关键词"' in l))["box"]
+        img.click(position={"x": (kw[0] + kw[2] / 2) / nat[0] * bb["width"], "y": (kw[1] + kw[3] / 2) / nat[1] * bb["height"]})
+        page.wait_for_timeout(500)
+        page.keyboard.type("显示器abc")
+        page.wait_for_timeout(1500)
+        line = next(l for l in op.observe(session_id=sid)["model"].splitlines() if '"关键词"' in l)
+        check("C11b after a click on the picture the keyboard types into the page: no text box in between",
+              "显示器abc" in line and page.locator(".live.keys").count() == 1 and page.locator("[data-live] form input").count() == 1, line)
+        img.hover()
+        page.mouse.wheel(0, 300)
+        page.locator("[data-live] .live-bar .btn").last.click()
+        page.wait_for_timeout(700)
+        big = page.locator(".live img").bounding_box()
+        check("C11c the picture can be scrolled with the wheel and opened full-screen",
+              page.evaluate("() => !!document.fullscreenElement || !!document.querySelector('.live.full')") and big["width"] > bb["width"], big)
         shot(page, "05-session-live")
+        page.evaluate("() => document.fullscreenElement && document.exitFullscreen()")
+        page.locator("[data-live] .live-bar .btn").last.click() if page.locator(".live.full").count() else None
         op.close_session(session_id=sid)
 
         # ---- session history: what agents did in sessions that are gone
@@ -237,10 +255,10 @@ def main():
         go(page, "system", "[data-network-policy] textarea")
         np = page.locator("[data-network-policy]")
         check("C19 system page shows the settings in effect", "WM_APPROVAL_MODE" in page.content()
-              and DEMO.split("://")[1] in np.locator("textarea").input_value() and np.locator("input[type=radio]").nth(1).is_checked())
+              and DEMO.split("://")[1] in np.locator("textarea").input_value() and np.locator("input[type=radio]").nth(2).is_checked())
         shot(page, "13-system")
         # allowed sites are changed here, not in a config file: saved, in force at once, kept after a reload, resettable
-        np.locator("input[type=radio]").first.check()
+        np.locator("input[type=radio]").nth(1).check()      # 只允許公網網站
         np.locator("textarea").fill(np.locator("textarea").input_value() + "\nhttps://ERP.example.com/login")
         np.locator(".btn.primary").click()
         page.wait_for_timeout(700)
@@ -249,8 +267,8 @@ def main():
         go(page, "system", "[data-network-policy] textarea")
         np = page.locator("[data-network-policy]")
         check("C27 allowed sites can be changed in the console and apply without a restart",
-              pol["source"] == "console" and pol["restrict"] is False and "erp.example.com" in pol["hosts"]
-              and np.locator("input[type=radio]").first.is_checked() and "erp.example.com" in np.locator("textarea").input_value()
+              pol["source"] == "console" and pol["scope"] == "public" and "erp.example.com" in pol["hosts"]
+              and np.locator("input[type=radio]").nth(1).is_checked() and "erp.example.com" in np.locator("textarea").input_value()
               and np.locator(".btn.primary").is_disabled(), pol)
         shot(page, "13b-system-unrestricted")
         page.once("dialog", lambda d: d.accept())
@@ -258,7 +276,29 @@ def main():
         page.wait_for_timeout(700)
         pol = admin.admin("get_network_policy")
         check("C28 the console setting can be dropped to return to the startup configuration",
-              pol["source"] == "startup" and pol["restrict"] is True and np.locator("input[type=radio]").nth(1).is_checked(), pol)
+              pol["source"] == "startup" and pol["scope"] == "listed" and np.locator("input[type=radio]").nth(2).is_checked(), pol)
+        # ---- my agents: a key for an agent, and what it may do without asking
+        go(page, "agents", "[data-approval-policy]")
+        page.locator("form input").first.fill("報銷助手")
+        page.locator("form .btn.primary").click()
+        page.wait_for_selector("[data-issued-key]")
+        key = page.locator("[data-issued-key]").inner_text().strip()
+        page.get_by_role("button", name="我已保存").click()
+        page.wait_for_selector("[data-agents] tbody tr")
+        mine = admin.admin("list_agents")
+        check("C32 a person creates a key for their agent in the console; it is shown once",
+              key.startswith("wm_") and [a["name"] for a in mine] == ["報銷助手"] and "報銷助手" in page.locator("[data-agents]").inner_text(), mine)
+        ap = page.locator("[data-approval-policy]")
+        ap.locator("input[type=radio]").first.check()        # 全部放行
+        ap.locator(".btn.primary").click()
+        page.wait_for_timeout(600)
+        pol = WebModel(SRV, key).get_approval_policy()
+        shot(page, "15-agents")
+        check("C33 the approval policy is set per person in the console and reaches their agent at once",
+              pol["mode"] == "off" and pol["custom"] and ap.locator(".btn.primary").is_disabled(), pol)
+        admin.admin("reset_approval_policy")
+        admin.admin("disable_agent", agent_id=mine[0]["id"])
+
         go(page, "data", ".panel")
         page.wait_for_timeout(400)
         page.get_by_role("button", name="預覽").first.click()

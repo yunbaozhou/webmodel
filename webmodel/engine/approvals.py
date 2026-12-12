@@ -43,7 +43,7 @@ class ApprovalsMixin:
             clean_step["form_digest"], clean_step["form"] = await self._form_state(s)
         except Exception:
             pass
-        aid = self.db.create_approval(tenant=s.owner.tenant, user=s.owner.label, session_id=s.id, run_id=s.run_id,
+        aid = self.db.create_approval(tenant=s.owner.tenant, user=s.owner.label, owner=s.owner.owner, session_id=s.id, run_id=s.run_id,
                                       page_id=s.page_id, url=s.page.url, step=clean_step,
                                       element={k: (el or {}).get(k) for k in ("name", "role", "context", "text")},
                                       reason=reason, shot=shot)
@@ -53,23 +53,78 @@ class ApprovalsMixin:
                              run_id=s.run_id, reason=reason, url=s.page.url)
         self._audit(s.owner, "approval_requested", {"approval_id": aid, "reason": reason, "step": clean_step}, s.id, s.run_id)
         return {"approval_id": aid, "reason": reason, "step_index": index,
-                "how": "an admin approves it (admin UI or POST /v1/decide_approval); then call act again with the "
-                       "same remaining steps and approval_id, or resume_run(run_id) for workflow runs"}
+                "how": ("the person this agent works for" if s.owner.is_agent else "an admin") +
+                       " approves it in the console; call wait_approval(approval_id) to wait for the decision, then call "
+                       "act again with the same remaining steps and approval_id, or resume_run(run_id) for workflow runs"}
+
+    def _may_decide(self, p: S.Principal, a: dict, approve: bool = True) -> None:
+        """An approval is decided by the person the asking agent works for. An admin may step in (WM_ADMIN_APPROVES),
+        and decides alone when the request came from a key that is not an agent key. Nobody approves with the key
+        that asked: an agent holding it could approve itself."""
+        import os
+        p.require("operator")
+        p.require_person("approvals")
+        if a["user"] == p.label and not approve:
+            return                                  # anyone may withdraw their own request
+        if a["user"] == p.label and os.environ.get("WM_ALLOW_SELF_APPROVE") != "1":
+            raise PermissionError("separation of duties: this key asked for the approval, so it cannot decide it. "
+                                  "Give your agent its own agent key; then you decide its approvals yourself")
+        if a.get("owner") and a["owner"] == p.user_id:
+            return
+        if p.role == "admin" and (not a.get("owner") or self.s.admin_approves):
+            return
+        raise PermissionError("this approval is decided by the person the agent works for")
+
+    def _visible_approval(self, p: S.Principal, aid: str) -> dict:
+        a = self.db.get_approval(p.tenant, aid)
+        if not a or not (p.role == "admin" or (a.get("owner") and a["owner"] == p.user_id) or self._sees_label(p, a["user"])):
+            raise ValueError("no such approval")
+        return a
 
     def decide_approval(self, p: S.Principal, aid: str, approve: bool, note: str = "") -> dict:
-        p.require("admin")
-        cur = self.db.get_approval(p.tenant, aid)
-        if not cur:
-            raise ValueError("no such approval")
-        import os
-        if cur["user"] == p.label and approve and os.environ.get("WM_ALLOW_SELF_APPROVE") != "1":
-            raise PermissionError("separation of duties: the requester cannot approve their own action")
+        cur = self._visible_approval(p, aid)
+        self._may_decide(p, cur, approve)
         a = self.db.decide_approval(p.tenant, aid, "approved" if approve else "rejected", p.label, note)
         self._audit(p, "approval_decided", {"approval_id": aid, "approved": approve, "note": note},
                     a["session_id"], a["run_id"])
         self.notifier.emit("approval", p.tenant, approval_id=aid, status=a["status"])
+        s = self.sessions.get(a["session_id"] or "")
+        if s and s.status == "needs_approval":      # the session shows the decision; the agent continues from here
+            s.status = "approved" if approve else "rejected"
+            self.notifier.emit("session", p.tenant, session_id=s.id, status=s.status)
+        ev = self._approval_events.pop(aid, None)
+        if ev:
+            ev.set()
         if not approve and a.get("run_id") and a["run_id"] in self.run_states:
             st = self.run_states.pop(a["run_id"])
             self.db.update_run(a["run_id"], status="cancelled", error=f"approval rejected: {note}", finished=time.time())
             asyncio.get_running_loop().create_task(self._close(st["session_id"]))
         return {"approval_id": aid, "status": a["status"], "run_id": a.get("run_id"), "session_id": a.get("session_id")}
+
+    async def wait_approval(self, p: S.Principal, aid: str, timeout_s: float = 60) -> dict:
+        """Wait until the approval is decided (or timeout_s passes, at most 300 s)."""
+        a = self._visible_approval(p, aid)
+        if a["status"] == "pending":
+            ev = self._approval_events.setdefault(aid, asyncio.Event())
+            try:
+                await asyncio.wait_for(ev.wait(), max(0.0, min(float(timeout_s), 300.0)))
+            except asyncio.TimeoutError:
+                pass
+            a = self._visible_approval(p, aid)
+        nxt = {"pending": "not decided yet: call wait_approval again, or tell the user an approval is waiting in the console",
+               "approved": "call act again with the same remaining steps and approval_id (resume_run for a workflow run)",
+               "rejected": "do not perform the action; tell the user it was rejected"}.get(a["status"], "the approval can no longer be used")
+        return {"approval_id": aid, "status": a["status"], "note": a.get("note"), "decided_by": a.get("decided_by"), "next": nxt}
+
+    def list_approvals(self, p: S.Principal, status: str | None = "pending") -> list[dict]:
+        return self.db.list_approvals(p.tenant, status, see=self._see(p))
+
+    def search_approvals(self, p: S.Principal, status: str | None = None, limit: int = 50, offset: int = 0) -> dict:
+        res = self.db.search_approvals(p.tenant, status, limit, offset, see=self._see(p))
+        for a in res["items"]:      # the console shows the buttons only to someone who may decide
+            try:
+                self._may_decide(p, a)
+                a["can_decide"] = True
+            except PermissionError:
+                a["can_decide"] = False
+        return res

@@ -110,12 +110,32 @@ d = wm.network_data(session_id=s["session_id"], index=3, path="data.flights")   
 
 ### Agent 遇到審批時
 
-`act` 或 `run_workflow` 返回 `needs_approval` 時，agent 應該停下來，把 `approval_id` 和將要執行的操作告訴用戶。
-管理員在 `/admin` 看截圖後批准，agent 再：
+`act` 或 `run_workflow` 返回 `needs_approval` 時，agent 把將要執行的操作告訴用戶，然後調用
+`wait_approval(approval_id, timeout_s)` 等結果（最長 300 秒，可以重複調用）。審批由這個 agent 的主人在 `/admin` 看截圖後決定；
+agent 用的是普通用戶 key 而不是 agent key 時，由管理員決定。結果是 `approved` 後，agent 再：
 - 會話模式：把剩餘步驟加上 `approval_id` 重新提交給 `act`；
 - 工作流模式：調用 `resume_run(run_id)`。
 
 已發布的工作流被視為已審核，高風險步驟不再逐次審批。
+
+什麼操作需要審批由 agent 的主人決定（管理台「我的 agent → 我的審批策略」），agent 可以用 `get_approval_policy` 讀到。
+主人選了「全部放行」時，`act` 不會再返回 `needs_approval`。
+
+### 給 agent 用哪把 key
+
+在管理台「我的 agent」裡給每個 agent 建一把 agent key。它能做 operator 能做的操作，但不能審批、不能接管會話、不能改審批策略；
+它的會話、歷史和審批都歸到主人名下。不要把人自己的 key 交給 agent 用：那樣 agent 的審批只能由管理員批。
+
+### 頁面第一次打開時的自動探索
+
+agent 第一次打開某個頁面時，服務在後台另開標籤頁把頁面探索一遍：點開選項卡、下拉框、摺疊面板、彈窗，把一開始看不到的
+輸入框、按鈕、選項都存進頁面模型。agent 當前的調用不用等；從下一次調用起，模型裡的「隱藏元素」部分就列出這些控件，
+可以直接按名字操作（服務會先替它點開所在的選項卡或彈窗）。
+
+- 探索不會改數據：所有寫入請求都被攔掉，名字像刪除、提交、付款、發送驗證碼的控件不會被點。
+- 同一類控件只試一個（表格每一行的「查看」只點一行）；每個控件只試一次；頁面改版後只探索新出現的部分。
+- 必須真實提交後才出現的內容（嚮導的下一步），在 agent 第一次實際走到時記下來，以後同樣列在模型裡。
+- 工作流運行時不探索。用 `WM_AUTO_EXPLORE=0` 可以整體關掉；`observe(explore=true)` 仍可手動探索並等它完成。
 
 審批是針對審批人當時看到的表單內容批的：批准後如果頁面上的輸入值變了（例如金額），這張審批單作廢並重新申請。
 在表單輸入框裡按 Enter 等同於點它的提交按鈕；彈窗裡的「確定 / OK」按彈窗文字判斷風險。

@@ -82,7 +82,20 @@ def _is_private(ip: str) -> bool:
         a = ipaddress.ip_address(ip)
     except ValueError:
         return False
+    if a in _FAKE_IP:
+        return False
     return a.is_private or a.is_loopback or a.is_link_local or a.is_reserved or a.is_multicast or a.is_unspecified
+
+
+# Proxy clients in "fake IP" mode (Clash, Surge, sing-box) answer every DNS query from 198.18.0.0/15. The range is
+# reserved for benchmarks and is not an intranet; treating it as internal would refuse every website on such machines.
+_FAKE_IP = ipaddress.ip_network("198.18.0.0/15")
+
+
+def policy_scope(s=None) -> str:
+    """The network policy as one word: 'all' (any address), 'public' (public sites + listed), 'listed' (only listed)."""
+    s = s or settings()
+    return "listed" if s.restrict_hosts else ("public" if s.block_private else "all")
 
 
 def check_host(host: str, port: int, *, relaxed: bool = False, ips: list[str] | None = None) -> None:
@@ -144,13 +157,16 @@ def normalize_hosts(entries) -> list[str]:
     return out
 
 
-def apply_network_policy(restrict: bool, hosts: list[str], subresource_policy: str) -> None:
-    """Make a network policy the one in force, for requests and connections from now on (no restart)."""
+def apply_network_policy(restrict: bool, hosts: list[str], subresource_policy: str, block_private: bool | None = None) -> None:
+    """Make a network policy the one in force, for requests and connections from now on (no restart).
+    block_private=None leaves the rule for internal addresses as it is."""
     global policy_gen
     if subresource_policy not in ("strict", "public"):
         raise ValueError("subresource_policy must be 'strict' or 'public'")
     s = settings()
     s.restrict_hosts, s.allowed_hosts, s.subresource_policy = bool(restrict), list(hosts), subresource_policy
+    if block_private is not None:
+        s.block_private = bool(block_private) or bool(restrict)   # 'only listed sites' never opens unlisted internal hosts
     policy_gen += 1
 
 

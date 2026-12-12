@@ -116,7 +116,7 @@ class SessionsMixin:
         ctx, holder = await self._new_context(p, login_state)
         page = await ctx.new_page()
         sid = "s_" + secrets.token_urlsafe(16)
-        s = Session(sid, p, ctx, page, start_url=url)
+        s = Session(sid, p, ctx, page, start_url=url, internal=_internal)
         if not _internal:
             s.hist_id = self.db.create_run(p.tenant, p.label, "session", url[:300], self._hist_summary(s))
             self.db.update_run(s.hist_id, status="running", started=time.time())
@@ -197,11 +197,12 @@ class SessionsMixin:
     def list_sessions(self, p: S.Principal) -> list[dict]:
         out = []
         for s in self.sessions.values():
-            if s.owner.tenant != p.tenant or (s.owner.user_id != p.user_id and p.role != "admin"):
+            if not self._sees_session(p, s):
                 continue
             out.append({"session_id": s.id, "owner": s.owner.name, "url": s.page.url, "page_id": s.page_id,
                         "status": s.status, "steps_recorded": len(s.history), "run_id": s.run_id,
-                        "idle_s": int(time.time() - s.last_used)})
+                        "idle_s": int(time.time() - s.last_used),
+                        "can_take_over": p.role == "admin" or (not p.is_agent and s.owner.owner == p.user_id)})
         return out
 
     async def _sync(self, s: Session, force: bool = False) -> dict:
@@ -210,7 +211,7 @@ class SessionsMixin:
         fp = await X.fingerprint(page)
         if not force and page.url == s.synced_url and s.page_id and fp == s.fp:
             return self._kb_get(tenant, s.page_id)
-        await A.settle(page, 200, 2500)
+        await self._settle(s, 2500)
         pid = A.page_id_for(page.url)
         kb = self._kb_get(tenant, pid)
         known = None
@@ -231,13 +232,73 @@ class SessionsMixin:
             self._kb_put(tenant, kb, "first seen", snapshot=True)
         else:
             kb["title"] = await page.title()
-            ids, _ = A.register(kb, live, "SD", desc="discovered at runtime")
+            # What a real step revealed is remembered with the step that revealed it, like an explored state: the
+            # next session sees "after click <that element>: ..." without having to find it out again.
+            trig, s.last_trigger = (s.last_trigger if s.last_trigger and s.last_trigger[0] == pid else None), None
+            if trig and trig[1] in kb["elements"] and not any((st.get("trigger") or {}).get("element") == trig[1] for st in kb["states"]):
+                ids, added = A.register(kb, live, f"S{len(kb['states'])}")
+                st = kb["states"][-1]
+                if added and st["id"].startswith("S") and not st.get("trigger"):
+                    el = kb["elements"][trig[1]]
+                    st.update({"from": "S0", "trigger": {"element": trig[1], "action": "click"}, "seen_in_run": True,
+                               "desc": f'after click {trig[1]} {el["role"]} "{el.get("name", "")}" (seen when an agent did it)'})
+                elif not added and not st.get("trigger"):
+                    kb["states"].pop()
+            else:
+                ids, _ = A.register(kb, live, "SD", desc="discovered at runtime")
             A.prune_dynamic(kb, protect=set(ids))
             if not kb.get("shot"):
                 await self._page_shot(tenant, kb, page)
             self._kb_put(tenant, kb)
         s.page_id, s.synced_url, s.view, s.fp = pid, page.url, ids, await X.fingerprint(page)
+        self._explore_soon(s, kb)
         return kb
+
+    # ---- exploring a page the first time it is seen ---------------------------------------------------------------
+    def _explore_soon(self, s: Session, kb: dict) -> None:
+        """Start exploring this page in the background if it has triggers nobody has tried yet. The agent's own step
+        is not held up; what the exploration finds is in the model from the agent's next call on. Workflow runs do
+        not explore: they replay known steps and should not share the machine with it."""
+        key = (s.owner.tenant, kb["page_id"])
+        if not self.s.auto_explore or s.run_id or s.internal or key in self._exploring or len(self._exploring) >= 2:
+            return
+        if s.status != "active" or not A.untried_triggers(kb):
+            return
+        task = asyncio.get_running_loop().create_task(self._explore(s.context, s.page.url, kb, s.owner.tenant, self.s.explore_budget_s, 2))
+        self._exploring[key] = task
+        task.add_done_callback(lambda _t: self._exploring.pop(key, None))
+
+    async def _explore(self, ctx, url: str, kb: dict, tenant: str, budget_s: float, workers: int = 3) -> dict:
+        try:
+            st = await A.explore(ctx, url, kb, log=lambda *a: log("explore: " + " ".join(map(str, a))), budget_s=budget_s,
+                                 workers=workers)
+        except Exception as e:  # noqa: BLE001      (the session may have been closed under it)
+            log(f"exploring {kb['page_id']} stopped: {str(e).splitlines()[0][:120]}")
+            st = {"tried": 0, "states": 0, "left": len(A.untried_triggers(kb)), "ms": 0}
+        kb["explored"] = st["left"] == 0
+        if st["tried"]:
+            self._kb_put(tenant, kb, "explored", snapshot=bool(st["states"]))
+            self.metrics.inc("pages_explored")
+            log(f"explored {kb['page_id']}: {st['tried']} triggers, {st['states']} new states, {st['ms']} ms, {st['left']} left")
+        return st
+
+    async def _explore_now(self, s: Session, kb: dict) -> None:
+        """Explore and wait for it (observe(explore=true), analyze): joins a background exploration that is under way."""
+        task = self._exploring.get((s.owner.tenant, kb["page_id"]))
+        if task:
+            await asyncio.wait([task])
+        if A.untried_triggers(kb):
+            await self._explore(s.context, s.page.url, kb, s.owner.tenant, 60)
+
+    async def _settle(self, s: Session, max_ms: int = 3000) -> None:
+        """Let the page come to rest after a step or a navigation. A workflow run replays known steps and each
+        next step waits for its own target, so it uses a shorter quiet period than an agent that is about to read
+        the page for the first time."""
+        fast = self.s.fast_settle_ms
+        if s.run_id:
+            await A.settle(s.page, 120, max_ms, fast and min(fast, 50))
+        else:
+            await A.settle(s.page, 200, max_ms, fast)
 
     def _view(self, s: Session, kb: dict, include_hidden: bool = True) -> dict:
         els = kb["elements"]
@@ -281,10 +342,8 @@ class SessionsMixin:
         s = self._owned(p, sid)
         async with s.lock:
             kb = await self._sync(s, force=True)
-            if explore and not kb.get("explored"):
-                await A.explore(s.context, s.page.url, kb, log=lambda *a: log(" ".join(map(str, a))))
-                kb["explored"] = True
-                self._kb_put(p.tenant, kb, "explored in session", snapshot=True)
+            if explore:
+                await self._explore_now(s, kb)
             return self._view(s, kb)
 
     async def _shot(self, s: Session, tag: str) -> str | None:
@@ -320,26 +379,42 @@ class SessionsMixin:
     async def remote(self, p: S.Principal, sid: str, op: str, x: float | None = None, y: float | None = None,
                      text: str | None = None) -> dict:
         """Human take-over (captcha, 2FA, odd states): click / type / key / scroll / goto in the live session.
-        Admin only: raw clicks at coordinates are not risk-classified, so an agent must never have them."""
-        p.require("admin")
+        Raw clicks at coordinates are not risk-classified, so an agent must never have them: a person takes over the
+        sessions of their own agent keys, an admin any session. A session opened with a person's own key is not
+        theirs to take over (an agent holding that key would get around approvals)."""
+        p.require("operator")
+        p.require_person("a take-over")
         s = self._owned(p, sid)
+        if p.role != "admin" and s.owner.owner != p.user_id:
+            raise PermissionError("take-over is for sessions of your agent keys (or for an admin). "
+                                  "Give your agent its own agent key")
         pg = s.page
         if op == "click":
             await pg.mouse.click(float(x), float(y))
         elif op == "type":
-            await pg.keyboard.type(text or "", delay=40)
+            await pg.keyboard.type(text or "", delay=15)
         elif op == "key":
             await pg.keyboard.press(text or "Enter")
         elif op == "scroll":
-            await pg.mouse.wheel(0, float(y or 600))
+            # from the console's wheel: x, y = where the pointer is, text = "dx,dy". Older callers: y = distance.
+            if text:
+                dx, dy = (float(v) for v in text.split(",")[:2])
+                await pg.mouse.move(float(x or 0), float(y or 0))
+                await pg.mouse.wheel(dx, dy)
+            else:
+                await pg.mouse.wheel(0, float(y or 600))
+        elif op == "back":
+            await pg.go_back(wait_until="domcontentloaded")
+        elif op == "reload":
+            await pg.reload(wait_until="domcontentloaded")
         elif op == "goto":
             S.check_url(text or "")
             await pg.goto(text, wait_until="domcontentloaded")
         elif op == "done":
             s.status = "active"
         else:
-            raise ValueError("op: click|type|key|scroll|goto|done")
-        await A.settle(pg, 200, 2000)
+            raise ValueError("op: click|type|key|scroll|goto|back|reload|done")
+        await A.settle(pg, 150, 2000, 40)
         self._audit(p, "remote_control", {"op": op, "x": x, "y": y, "text": "***" if op == "type" else text}, sid, s.run_id)
         # a person acted in the agent's session: the session's owner sees that in the history too
         await self._hist_event(s, "takeover", name=op + (f" {text[:120]}" if op in ("key", "goto") and text else ""), by=p.name)

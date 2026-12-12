@@ -236,7 +236,7 @@ def build_app(host: str = "127.0.0.1"):
     @app.get("/v1/me", tags=["meta"])
     async def whoami():
         p = S.current()
-        return {"user": p.name, "user_id": p.user_id, "tenant": p.tenant, "role": p.role}
+        return {"user": p.name, "user_id": p.user_id, "tenant": p.tenant, "role": p.role, "owner": p.owner}
 
     @app.get("/v1/tools", tags=["meta"])
     async def list_tools():
@@ -266,7 +266,10 @@ def build_app(host: str = "127.0.0.1"):
 
     @app.get("/v1/approvals/{approval_id}/screenshot.png", tags=["files"])
     async def approval_png(approval_id: str):
-        a = eng.db.get_approval(S.current().tenant, approval_id)
+        try:
+            a = eng._visible_approval(S.current(), approval_id)
+        except ValueError:
+            a = None
         if not a or not a.get("shot") or not Path(a["shot"]).exists():
             raise HTTPException(404, "no screenshot")
         return FileResponse(a["shot"], media_type="image/png")

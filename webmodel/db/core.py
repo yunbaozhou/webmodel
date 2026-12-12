@@ -43,6 +43,13 @@ class DB(UsersMixin, PagesMixin, WorkflowsMixin, RunsMixin, ApprovalsMixin, Audi
                 c.execute("CREATE INDEX IF NOT EXISTS approvals_t ON approvals(tenant, status, created)")
                 c.execute("CREATE INDEX IF NOT EXISTS runs_s ON runs(status)")
             self.conn.execute("PRAGMA user_version=1")
+        if level < 2:   # 4.2: agent keys belong to a user; an approval goes to the owner of the agent that asked
+            with self.tx() as c:
+                for table in ("users", "approvals"):
+                    if "owner" not in {r["name"] for r in c.execute(f"PRAGMA table_info({table})")}:
+                        c.execute(f"ALTER TABLE {table} ADD COLUMN owner TEXT")
+                c.execute("CREATE INDEX IF NOT EXISTS users_o ON users(owner)")
+            self.conn.execute("PRAGMA user_version=2")
 
     def q(self, sql: str, args: tuple = ()) -> list[sqlite3.Row]:
         with self._lock:

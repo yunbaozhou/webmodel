@@ -46,7 +46,7 @@ class HistoryMixin:
 
     def session_history(self, p: S.Principal, q: str | None = None, limit: int = 50, offset: int = 0) -> dict:
         """Ad-hoc sessions, open and finished: your own; admins see everyone's in the tenant."""
-        res = self.db.search_session_runs(p.tenant, None if p.role == "admin" else p.label, q,
+        res = self.db.search_session_runs(p.tenant, self._labels(p), q,
                                           max(1, min(limit, 200)), max(0, offset))
         for it in res["items"]:
             it["open"] = it.pop("session_id", None) in self.sessions

@@ -64,8 +64,10 @@ def classify(action: str, el: dict | None, value: Any = None) -> str:
     return "input"
 
 
-def needs_approval(risk: str) -> bool:
-    mode = settings().approval_mode
+def needs_approval(risk: str, mode: str | None = None) -> bool:
+    """mode: 'off' (nothing waits), 'risky' (risky actions wait), 'writes' (every write waits).
+    None = the service default (WM_APPROVAL_MODE)."""
+    mode = mode or settings().approval_mode
     if mode == "off":
         return False
     if mode == "writes":

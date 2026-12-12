@@ -52,7 +52,7 @@ def read_env_file(path) -> dict:
 def build_env(root: Path, demo_port: int = 8765, base=None) -> dict:
     """Environment for the service: built-in local defaults, then config.env on top (it is the local configuration)."""
     env = dict(os.environ if base is None else base)
-    env.update({"WM_DATA": str(root / "wm_data"), "WM_LOG_JSON": "0", "WM_RESTRICT_HOSTS": "0",
+    env.update({"WM_DATA": str(root / "wm_data"), "WM_LOG_JSON": "0", "WM_RESTRICT_HOSTS": "0", "WM_BLOCK_PRIVATE": "0",
                 "WM_ALLOWED_HOSTS": f"127.0.0.1:{demo_port},localhost:{demo_port}"})   # the demo site is a local address
     if (root / "config.env").is_file():
         env.update(read_env_file(root / "config.env"))

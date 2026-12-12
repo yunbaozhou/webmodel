@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ArrowDown, ArrowLeft, ArrowUp, RefreshCw, Search } from "lucide-react";
+import { ArrowLeft, ChevronLeft, Maximize2, Minimize2, RefreshCw, RotateCw, Search } from "lucide-react";
 import { admin, blobUrl, call } from "../api";
 import { t, useLang } from "../i18n";
 import { Badge, Btn, Empty, fmtDur, Loading, Pager, Panel, Tabs, Time, toast, useAsync, useLive, confirmDo, fail } from "../ui";
@@ -10,13 +10,18 @@ function Live({ id, me }: { id: string; me: Me }) {
   const [url, setUrl] = useState("");
   const [gone, setGone] = useState(false);
   const [ping, setPing] = useState<{ x: number; y: number; k: number } | null>(null);
-  const [text, setText] = useState("");
-  const [dest, setDest] = useState("");
+  const [dest, setDest] = useState<string | null>(null);
+  const [full, setFull] = useState(false);
+  const [keys, setKeys] = useState(false);
+  const frame = useRef<HTMLDivElement>(null);
+  const catcher = useRef<HTMLTextAreaElement>(null);
+  const typed = useRef({ text: "", timer: 0 as any });
+  const wheel = useRef({ y: 0, x: 0, px: 0, py: 0, timer: 0 as any });
   const [model, setModel] = useState<any>(null);
   const info = useAsync<any[]>(() => call("list_sessions"), [id]);
   const s = info.data?.find((x) => x.session_id === id);
   const busy = useRef(false);
-  const canDrive = me.role === "admin";
+  const canDrive = !!s?.can_take_over;
 
   const shot = async () => {
     if (busy.current || document.hidden) return;
@@ -50,42 +55,77 @@ function Live({ id, me }: { id: string; me: Me }) {
       fail(e);
     }
   };
+  // The picture is not the page: clicks, the wheel and the keyboard are sent to the page behind it.
+  const at = (e: { clientX: number; clientY: number }, img: HTMLImageElement) => {
+    const r = img.getBoundingClientRect();
+    return { x: Math.round(((e.clientX - r.left) / r.width) * img.naturalWidth), y: Math.round(((e.clientY - r.top) / r.height) * img.naturalHeight), r };
+  };
   const click = (e: React.MouseEvent<HTMLImageElement>) => {
     if (!canDrive) return;
-    const img = e.currentTarget, r = img.getBoundingClientRect();
-    const x = ((e.clientX - r.left) / r.width) * img.naturalWidth, y = ((e.clientY - r.top) / r.height) * img.naturalHeight;
-    setPing({ x: e.clientX - r.left, y: e.clientY - r.top, k: Date.now() });
-    rc("click", { x: Math.round(x), y: Math.round(y) });
+    const p = at(e, e.currentTarget), box = frame.current!.getBoundingClientRect();
+    setPing({ x: e.clientX - box.left, y: e.clientY - box.top, k: Date.now() });
+    rc("click", { x: p.x, y: p.y });
+    catcher.current?.focus({ preventScroll: true });
   };
+  const onWheel = (e: React.WheelEvent<HTMLImageElement>) => {
+    if (!canDrive) return;
+    const w = wheel.current, p = at(e, e.currentTarget);
+    w.y += e.deltaY; w.x += e.deltaX; w.px = p.x; w.py = p.y;
+    clearTimeout(w.timer);
+    w.timer = setTimeout(() => { rc("scroll", { x: w.px, y: w.py, text: `${Math.round(w.x)},${Math.round(w.y)}` }); w.x = 0; w.y = 0; }, 120);
+  };
+  const flushTyped = () => { const b = typed.current; clearTimeout(b.timer); if (b.text) { const text = b.text; b.text = ""; rc("type", { text }); } };
+  const SPECIAL = new Set(["Enter", "Tab", "Escape", "Backspace", "Delete", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End", "PageUp", "PageDown"]);
+  const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.nativeEvent.isComposing) return;
+    const combo = (e.ctrlKey || e.metaKey) && /^[acxz]$/i.test(e.key) ? "Control+" + e.key.toUpperCase() : SPECIAL.has(e.key) ? e.key : "";
+    if (!combo || (e.key === "Escape" && document.fullscreenElement)) return;
+    e.preventDefault();
+    flushTyped();
+    rc("key", { text: combo });
+  };
+  const onTyped = (e: React.FormEvent<HTMLTextAreaElement>) => {
+    if ((e.nativeEvent as InputEvent).isComposing) return;        // an input method is still composing the text
+    const el = e.currentTarget, b = typed.current;
+    b.text += el.value; el.value = "";
+    clearTimeout(b.timer);
+    b.timer = setTimeout(flushTyped, 250);
+  };
+  const toggleFull = () => { if (document.fullscreenElement) document.exitFullscreen(); else frame.current?.requestFullscreen?.().catch(() => setFull((v) => !v)); };
+  useEffect(() => {
+    const h = () => setFull(!!document.fullscreenElement);
+    document.addEventListener("fullscreenchange", h);
+    return () => document.removeEventListener("fullscreenchange", h);
+  }, []);
+  useEffect(() => { if (me.role !== "viewer") call("observe", { session_id: id }).then(setModel).catch(() => {}); }, [id, me.role]);
 
   return (
     <div className="page">
       <div className="row"><a className="btn ghost sm" href="#/sessions"><ArrowLeft size={14} />{t("全部會話")}</a></div>
       {gone && !url ? <div className="panel"><Empty title={t("這個會話已經關閉")} hint={t("會話空閒超時或被關閉後不能再查看。")} /></div> : (
         <div className="grid cols-main" style={{ gridTemplateColumns: "minmax(0, 2fr) minmax(0, 1fr)", alignItems: "start" }}>
-          <Panel title={<span className="row nowrap"><span className="truncate" style={{ maxWidth: 520 }}>{s?.url || t("實時畫面")}</span>{s && <Badge status={s.status} />}</span>}
+          <Panel title={<span className="row nowrap"><span className="truncate" style={{ maxWidth: 520 }}>{s?.url || t("實時畫面")}</span>{s && <Badge status={s.status} label={s.status === "approved" ? t("已批准，等待繼續") : undefined} />}</span>}
             actions={<Btn sm icon kind="ghost" title={t("立即刷新畫面")} onClick={shot}><RefreshCw size={13} /></Btn>}>
             <div className="col gap16">
-              <div className="live" style={{ cursor: canDrive ? "crosshair" : "default" }}>
-                {url ? <img src={url} alt={t("會話的實時畫面")} onClick={click} draggable={false} /> : <Loading />}
+              <div className={"live" + (full ? " full" : "") + (keys ? " keys" : "")} ref={frame} data-live>
+                <form className="live-bar" onSubmit={(e) => { e.preventDefault(); if (canDrive && dest) rc("goto", { text: dest }).then(() => setDest(null)); }}>
+                  {canDrive && <Btn sm icon kind="ghost" title={t("後退")} onClick={() => { rc("back"); }}><ChevronLeft size={14} /></Btn>}
+                  {canDrive && <Btn sm icon kind="ghost" title={t("重新載入頁面")} onClick={() => { rc("reload"); }}><RotateCw size={13} /></Btn>}
+                  <input className="grow mono" value={dest ?? s?.url ?? ""} readOnly={!canDrive} spellCheck={false} aria-label={t("網址")}
+                    onChange={(e) => setDest(e.target.value)} onBlur={() => setDest(null)} />
+                  <Btn sm icon kind="ghost" title={full ? t("退出全屏") : t("全屏查看")} onClick={toggleFull}>{full ? <Minimize2 size={13} /> : <Maximize2 size={13} />}</Btn>
+                </form>
+                <div className="live-view" style={{ cursor: canDrive ? "crosshair" : "default" }}>
+                  {url ? <img src={url} alt={t("會話的實時畫面")} onClick={click} onWheel={onWheel} draggable={false} /> : <Loading />}
+                </div>
                 {ping && <span key={ping.k} className="ping" style={{ left: ping.x, top: ping.y }} />}
+                {canDrive && <textarea ref={catcher} className="live-keys" aria-label={t("輸入到頁面的鍵盤")} autoComplete="off" autoCorrect="off" autoCapitalize="off" spellCheck={false}
+                  onKeyDown={onKeyDown} onInput={onTyped} onCompositionEnd={onTyped} onFocus={() => setKeys(true)} onBlur={() => { setKeys(false); flushTyped(); }} />}
               </div>
-              {canDrive ? (
-                <>
-                  <span className="faint" style={{ fontSize: 12 }}>{t("點擊畫面就是點擊頁面。畫面約每秒刷新一次。你在這裡的操作不經過風險審批，並會記入審計日誌。")}</span>
-                  <form className="row" onSubmit={(e) => { e.preventDefault(); if (text) rc("type", { text }).then(() => setText("")); }}>
-                    <input className="grow" value={text} onChange={(e) => setText(e.target.value)} placeholder={t("先點擊頁面上的輸入框，再在這裡輸入文字（例如驗證碼）")} aria-label={t("要輸入的文字")} />
-                    <Btn type="submit">{t("輸入")}</Btn>
-                    {["Enter", "Tab", "Escape", "Backspace"].map((k) => <Btn key={k} onClick={() => { rc("key", { text: k }); }}>{k}</Btn>)}
-                    <Btn icon title={t("向上滾動")} onClick={() => { rc("scroll", { y: -600 }); }}><ArrowUp size={14} /></Btn>
-                    <Btn icon title={t("向下滾動")} onClick={() => { rc("scroll", { y: 600 }); }}><ArrowDown size={14} /></Btn>
-                  </form>
-                  <form className="row" onSubmit={(e) => { e.preventDefault(); if (dest) rc("goto", { text: dest }); }}>
-                    <input className="grow" value={dest} onChange={(e) => setDest(e.target.value)} placeholder={t("打開網址（必須在白名單內）")} aria-label={t("網址")} />
-                    <Btn type="submit">{t("打開")}</Btn>
-                  </form>
-                </>
-              ) : <span className="muted">{t("只有管理員可以接管會話。")}</span>}
+              <span className="faint" style={{ fontSize: 12 }}>
+                {canDrive ? (keys ? t("鍵盤已接到頁面：直接打字、粘貼，滾輪滾動頁面。點畫面以外的地方結束輸入。") : t("點擊畫面就是點擊頁面，之後可以直接用鍵盤輸入、用滾輪滾動。你在這裡的操作不經過風險審批，並會記入審計日誌。"))
+                  : t("只有這個 agent 的主人或管理員可以接管會話。")}
+              </span>
             </div>
           </Panel>
           <div className="col gap16">
@@ -104,8 +144,8 @@ function Live({ id, me }: { id: string; me: Me }) {
               </div>
             </Panel>
             {me.role !== "viewer" && (
-              <Panel title={t("頁面模型")} actions={<Btn sm onClick={async () => setModel(await call("observe", { session_id: id }))}>{model ? t("刷新") : t("讀取")}</Btn>}>
-                {model ? <pre style={{ maxHeight: 420 }}>{model.model}</pre> : <span className="muted">{t("agent 看到的是這個結構化模型，而不是截圖。")}</span>}
+              <Panel title={t("頁面模型")} actions={<Btn sm icon kind="ghost" title={t("刷新")} onClick={async () => setModel(await call("observe", { session_id: id }))}><RefreshCw size={13} /></Btn>}>
+                {model ? <pre style={{ maxHeight: 420 }}>{model.model}</pre> : <Loading />}
               </Panel>
             )}
           </div>

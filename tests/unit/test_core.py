@@ -546,6 +546,25 @@ def test_unrestricted_allows_public_sites_and_only_listed_internal_ones():
         S.check_host("rebind.example.com", 443, ips=PUBLIC_IP + INTERNAL_IP)   # a public name pointing inside
 
 
+def test_no_restriction_opens_every_address_except_the_service_itself(monkeypatch):
+    from webmodel import config
+    from webmodel import security as S
+    S.apply_network_policy(False, [], "strict", block_private=False)
+    assert S.policy_scope() == "all"
+    S.check_host("wiki.intra", 443, ips=INTERNAL_IP)
+    S.check_host("127.0.0.1", 5432)
+    S.check_host("169.254.169.254", 80)
+    with pytest.raises(S.Blocked, match="webmodel service itself"):
+        S.check_host("127.0.0.1", config.settings().port)
+    S.apply_network_policy(False, [], "strict", block_private=True)
+    assert S.policy_scope() == "public"
+    with pytest.raises(S.Blocked, match="private/internal"):
+        S.check_host("wiki.intra", 443, ips=INTERNAL_IP)
+    S.check_host("example.com", 443, ips=["198.18.0.42"])      # a proxy client's fake-IP answer is not an intranet
+    S.apply_network_policy(True, ["erp.corp.com"], "strict", block_private=False)
+    assert S.policy_scope() == "listed" and config.settings().block_private is True
+
+
 def test_restricted_allows_only_listed_sites_and_changes_apply_at_once():
     from webmodel import security as S
     gen = S.network.policy_gen
@@ -634,7 +653,7 @@ def test_session_history_records_are_kept_apart_from_workflow_runs():
     assert [r["id"] for r in db.list_runs("default")] == [wf]                     # the agent tool
     assert [r["id"] for r in db.search_runs("default")["items"]] == [wf]          # the console's Runs page
     assert len(db.run_stats("default", 0)) == 1                                   # charts and success rate
-    got = db.search_session_runs("default", "bot(u1)", None)
+    got = db.search_session_runs("default", ["bot(u1)"], None)
     assert got["total"] == 1 and got["items"][0]["id"] == mine
     assert (got["items"][0]["steps"], got["items"][0]["failed"], got["items"][0]["url"]) == (4, 1, "https://erp.corp.com/login")
     assert {r["id"] for r in db.search_session_runs("default", None, None)["items"]} == {mine, theirs}   # admin
