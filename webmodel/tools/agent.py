@@ -32,10 +32,14 @@ async def act(
     steps: Annotated[list[Step], Field(description="steps to run in order; may cross pages")],
     approval_id: Annotated[Optional[str], Field(description="approved approval id, when re-sending a step that needed approval")] = None,
     stop_on_error: bool = True,
+    wait_s: Annotated[Optional[float], Field(description="seconds to wait in this call for a person to decide an approval "
+                                                         "(default: the service setting, 45)")] = None,
 ) -> dict:
-    """Execute steps deterministically. Returns status (ok | failed | needs_approval | needs_human), per-step results,
-    outputs and the new page model under 'now'. Risky clicks (delete/pay/submit/approve...) pause for human approval."""
-    return await engine().act(me(), session_id, _steps(steps), approval_id, stop_on_error)
+    """Execute steps deterministically. Returns status (ok | failed | needs_approval | rejected | needs_human), per-step
+    results, outputs and the new page model under 'now'. Risky clicks (delete/pay/submit/approve...) wait for a person's
+    approval in the console: the call waits for it and goes on when it is given. Still needs_approval after the wait:
+    call wait_approval(approval_id), then act again with the remaining steps and approval_id."""
+    return await engine().act(me(), session_id, _steps(steps), approval_id, stop_on_error, wait_s)
 
 
 async def instruct(session_id: SessionId,
@@ -118,9 +122,9 @@ async def analyze_page(url: str, explore: bool = True, max_triggers: int = 20,
     return await engine().analyze_page(me(), url, explore, max_triggers, login_state)
 
 
-async def list_pages() -> list:
-    """Pages in the store."""
-    return engine().list_pages(me())
+async def list_pages(site: Optional[str] = None, q: Optional[str] = None) -> list:
+    """Page models your work has touched (an admin: all), optionally of one site ('host' or 'host:port') or matching q."""
+    return engine().list_pages(me(), site, q)
 
 
 async def get_page_model(page_id: PageId) -> str:
@@ -174,10 +178,12 @@ async def run_workflow(
     login_state: Optional[str] = None,
     on_stuck: Annotated[Optional[Literal["pause", "fail"]], Field(description="when a step fails: 'pause' (default) keeps "
                         "the browser there and returns needs_agent so you can fix the step with continue_run; 'fail' ends the run")] = None,
+    wait_s: Annotated[Optional[float], Field(description="seconds to wait in this call for a person to decide an approval")] = None,
 ) -> dict:
     """Run a workflow deterministically (no LLM). status: succeeded | failed | needs_approval | needs_human | needs_agent.
     needs_agent: a step did not fit the page (the result has `stuck`, `now` and `how`): decide and call continue_run."""
-    return await engine().run_workflow(me(), name, params, version, background, keep_session, login_state, on_stuck=on_stuck)
+    return await engine().run_workflow(me(), name, params, version, background, keep_session, login_state, on_stuck=on_stuck,
+                                       wait_s=wait_s)
 
 
 async def continue_run(

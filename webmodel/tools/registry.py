@@ -12,6 +12,8 @@ from .admin import (
     create_schedule,
     create_user,
     decide_approval,
+    delete_pages,
+    delete_runs,
     delete_schedule,
     delete_secret,
     delete_workflow,
@@ -38,6 +40,7 @@ from .admin import (
     rotate_agent_key,
     rotate_user_key,
     run_schedule_now,
+    save_workflow_from_history,
     search_approvals,
     search_audit,
     search_runs,
@@ -46,6 +49,7 @@ from .admin import (
     set_network_policy,
     set_schedule_enabled,
     set_site,
+    site_index,
     system_info,
     update_workflow,
     workflow_versions,
@@ -97,6 +101,7 @@ ADMIN_TOOLS = [decide_approval, publish_workflow, workflow_versions, delete_work
                list_users, create_user, disable_user, rotate_user_key, purge_old_data,
                overview, system_info, search_runs, search_approvals, search_audit, get_page, update_workflow,
                get_network_policy, set_network_policy, reset_network_policy, search_sessions,
+               delete_runs, delete_pages, site_index, save_workflow_from_history,
                list_agents, create_agent, disable_agent, rotate_agent_key, set_approval_policy, reset_approval_policy]
 
 TOOLS = AGENT_TOOLS
@@ -108,13 +113,13 @@ ADMIN_BY_NAME = {f.__name__: f for f in ADMIN_TOOLS}
 VIEWER_OK = {"list_sessions", "list_login_states", "list_pages", "get_page_model", "find_elements", "get_element",
              "list_workflows", "get_workflow", "get_run", "list_runs", "list_approvals", "list_files",
              "get_workflow_script", "list_changes", "page_versions", "workflow_versions", "list_schedules",
-             "overview", "search_runs", "search_approvals", "get_page", "search_sessions", "get_approval_policy"}
+             "overview", "search_runs", "search_approvals", "get_page", "search_sessions", "get_approval_policy", "site_index"}
 
 
 # console tools that operators may use too (everything else under /v1/admin needs the admin role)
 # The engine checks the rest: who owns the agent, whose approval it is, that the caller is a person and not an agent.
 OPERATOR_OK = {"update_workflow", "decide_approval", "remote_control", "list_agents", "create_agent", "disable_agent",
-               "rotate_agent_key", "set_approval_policy", "reset_approval_policy"}
+               "rotate_agent_key", "set_approval_policy", "reset_approval_policy", "delete_runs", "save_workflow_from_history"}
 
 
 def args_model(fn) -> type[BaseModel]:

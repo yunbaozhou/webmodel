@@ -260,6 +260,8 @@ class SessionsMixin:
             if not kb.get("shot"):
                 await self._page_shot(tenant, kb, page)
             self._kb_put(tenant, kb)
+        if s.page_id != pid:
+            self.db.touch_visit(tenant, pid, s.owner.label)        # whose work this page belongs to (who sees it listed)
         s.page_id, s.synced_url, s.view, s.fp = pid, page.url, ids, await X.fingerprint(page)
         self._explore_soon(s, kb)
         return kb

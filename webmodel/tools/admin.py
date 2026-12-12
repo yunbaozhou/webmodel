@@ -184,20 +184,55 @@ async def reset_network_policy() -> dict:
     return engine().reset_network_policy(me())
 
 
-async def search_runs(status: Optional[str] = None, q: Optional[str] = None, limit: int = 50, offset: int = 0) -> dict:
+async def search_runs(status: Optional[str] = None, q: Optional[str] = None, limit: int = 50, offset: int = 0,
+                      user: Optional[str] = None, since: Optional[float] = None, until: Optional[float] = None,
+                      kind: Optional[Literal["workflow", "schedule"]] = None, workflow: Optional[str] = None,
+                      site: Optional[str] = None) -> dict:
     """Runs with filter, text search and paging: {total, items}."""
-    return engine().db.search_runs(me().tenant, status, q, max(1, min(limit, 200)), max(0, offset))
+    e, p = engine(), me()
+    names = None
+    if workflow or site:        # runs point at a workflow; a site's runs are the runs of the workflows that start there
+        from ..engine.pages import _host
+        names = [w["name"] for w in e.db.list_workflows(p.tenant)
+                 if (not workflow or w["name"] == workflow) and (not site or _host(w.get("start_url")) == site)]
+    return e.db.search_runs(p.tenant, status, q, max(1, min(limit, 200)), max(0, offset), user=user, since=since,
+                            until=until, kind=kind, workflows=names)
 
 
-async def search_sessions(q: Optional[str] = None, limit: int = 50, offset: int = 0) -> dict:
+async def search_sessions(q: Optional[str] = None, limit: int = 50, offset: int = 0, status: Optional[str] = None,
+                          user: Optional[str] = None, site: Optional[str] = None, since: Optional[float] = None,
+                          until: Optional[float] = None) -> dict:
     """History of ad-hoc sessions (open and finished) with steps and screenshots per session: {total, items}.
     You see your own sessions; an admin sees everyone's. Open one with get_run(id)."""
-    return engine().session_history(me(), q, limit, offset)
+    return engine().session_history(me(), q, limit, offset, status=status, user=user, site=site, since=since, until=until)
 
 
-async def search_approvals(status: Optional[str] = None, limit: int = 50, offset: int = 0) -> dict:
+async def delete_runs(run_ids: list[str]) -> dict:
+    """Delete finished workflow runs or session histories, with their screenshots: {deleted, kept: {id: why}}.
+    Your own and your agents'; an admin any. Records still running, paused or open are kept."""
+    return engine().delete_runs(me(), run_ids)
+
+
+async def delete_pages(page_ids: list[str]) -> dict:
+    """Forget page models (admin). Each page is learned and explored again the next time it is opened."""
+    return engine().delete_pages(me(), page_ids)
+
+
+async def site_index() -> list:
+    """The sites your pages and workflows belong to: [{site, pages, workflows}]."""
+    return engine().site_index(me())
+
+
+async def save_workflow_from_history(run_id: str, name: str, description: str = "") -> dict:
+    """Save the steps of a session from the history as a draft workflow (it is created only when this is called)."""
+    return engine().save_workflow_from_history(me(), run_id, name, description)
+
+
+async def search_approvals(status: Optional[str] = None, limit: int = 50, offset: int = 0, user: Optional[str] = None,
+                           site: Optional[str] = None, since: Optional[float] = None, until: Optional[float] = None) -> dict:
     """Approvals with paging; status: pending | approved | rejected | used | expired | decided (= not pending)."""
-    return engine().search_approvals(me(), status, max(1, min(limit, 200)), max(0, offset))
+    return engine().search_approvals(me(), status, max(1, min(limit, 200)), max(0, offset), user=user, site=site,
+                                     since=since, until=until)
 
 
 async def list_agents(everyone: bool = False) -> list:

@@ -1,7 +1,8 @@
 import { useState } from "react";
 import { admin } from "../api";
 import { t, useLang } from "../i18n";
-import { AuthImg, Badge, Btn, Empty, Json, Loading, Modal, Pager, Panel, Time, toast, useAsync, useLive } from "../ui";
+import { AuthImg, Badge, Btn, Empty, FilterBar, Json, Loading, Modal, Pager, Panel, Time, noFlt, sinceOf, toast, useAsync, useLive, useSite } from "../ui";
+import type { Flt } from "../ui";
 import type { Me } from "../App";
 
 function Request({ a, me, onDone }: { a: any; me: Me; onDone: () => void }) {
@@ -69,8 +70,12 @@ function Request({ a, me, onDone }: { a: any; me: Me; onDone: () => void }) {
 export function Approvals({ me }: { me: Me }) {
   useLang();
   const [offset, setOffset] = useState(0);
-  const pend = useAsync<any>(() => admin("search_approvals", { status: "pending", limit: 50 }), []);
-  const hist = useAsync<any>(() => admin("search_approvals", { status: "decided", limit: 20, offset }), [offset]);
+  const [site] = useSite();
+  const [flt, setFlt] = useState<Flt>(noFlt);
+  const pend = useAsync<any>(() => admin("search_approvals", { status: "pending", limit: 50, site: site || null }), [site]);
+  const hist = useAsync<any>(() => admin("search_approvals", {
+    status: flt.status || "decided", limit: 20, offset, site: site || null, user: flt.q || null, since: sinceOf(flt.range),
+  }), [offset, site, flt]);
   const reload = () => { pend.reload(true); hist.reload(true); };
   useLive(["approval", "approval_requested"], reload);
   if (!pend.data) return <Loading error={pend.error} />;
@@ -78,6 +83,8 @@ export function Approvals({ me }: { me: Me }) {
     <div className="page">
       {pend.data.items.length === 0 && <div className="panel"><Empty title={t("沒有待審批的操作")} hint={t("agent 要做刪除、支付、提交這類高風險操作時，會停下來在這裡等你決定。")} /></div>}
       {pend.data.items.map((a: any) => <Request key={a.id} a={a} me={me} onDone={reload} />)}
+      <FilterBar value={flt} onChange={(f) => { setFlt(f); setOffset(0); }} placeholder={t("按申請人篩選")}
+        statuses={[["", "全部結果"], ["approved", "已批准"], ["used", "已使用"], ["rejected", "已拒絕"], ["expired", "已過期"]]} />
       <Panel title={t("已處理")} flush>
         {!hist.data ? <Loading error={hist.error} /> : hist.data.items.length === 0 ? <Empty title={t("還沒有處理過的審批")} /> : (
           <>

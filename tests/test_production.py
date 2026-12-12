@@ -13,6 +13,7 @@ import json
 import os
 import sys
 import tempfile
+import threading
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -743,6 +744,70 @@ def test_stuck_run_is_repaired_by_the_agent():
           and op.get_run(run_id=c["run_id"])["status"] == "cancelled", (r3.get("status"), op.get_run(run_id=c["run_id"])["status"]))
 
 
+# ------------------------------------------------------------------ F. finding and deleting records
+def test_filters_visibility_and_deletion():
+    host = DEMO.split("://")[1]
+    made = admin.admin("create_user", name="filter-person", role="operator")
+    me2 = WebModel(SRV, made["api_key"])
+    s = me2.open_session(url=DEMO + "/lab/forms.html")
+    me2.act(session_id=s["session_id"], steps=[{"action": "fill", "target": "City", "value": "Jakarta"}])
+    me2.close_session(session_id=s["session_id"])
+    mine = me2.list_pages()
+    everyone = admin.list_pages()
+    check("F1 a person's page list holds the pages their own work opened; an admin sees all, each with its site",
+          [x["page_id"] for x in mine] == [s["page_id"]] and mine[0]["site"] == host and len(everyone) > len(mine)
+          and [x["page_id"] for x in admin.list_pages(site=host, q="forms")] == [s["page_id"]], mine)
+    idx = admin.admin("site_index")
+    check("F2 the site index says which sites there is data about", idx and idx[0]["site"] == host and sum(x["pages"] for x in idx) == len(everyone)
+          and idx[0]["workflows"] >= 1 and me2.admin("site_index")[0]["pages"] == 1, idx)
+    hist = admin.admin("search_sessions", user="filter-person")
+    now = time.time()
+    check("F3 session history can be narrowed by user, site, time and status",
+          hist["total"] == 1 and "filter-person" in hist["items"][0]["user"] and any("filter-person" in u for u in hist["people"])
+          and admin.admin("search_sessions", site=host)["total"] >= hist["total"]
+          and admin.admin("search_sessions", site="nowhere.example")["total"] == 0
+          and admin.admin("search_sessions", user="filter-person", since=now - 600, until=now + 60, status="closed")["total"] == 1
+          and admin.admin("search_sessions", user="filter-person", until=now - 600)["total"] == 0
+          and admin.admin("search_sessions", user="filter-person", status="failed_steps")["total"] == 0, hist)
+    runs = admin.admin("search_runs", workflow="hotel")
+    check("F4 runs can be narrowed by workflow, site, kind, user and time",
+          runs["total"] >= 4 and all(r["ref"].startswith("hotel@") for r in runs["items"])
+          and admin.admin("search_runs", site=host)["total"] >= runs["total"] and admin.admin("search_runs", site="nowhere.example")["total"] == 0
+          and admin.admin("search_runs", kind="schedule", workflow="hotel")["total"] == 0
+          and admin.admin("search_runs", workflow="hotel", since=now + 3600)["total"] == 0, runs["total"])
+    ap = admin.admin("search_approvals", site=host)
+    check("F5 approvals can be narrowed by site and requester", ap["total"] >= 1
+          and admin.admin("search_approvals", site="nowhere.example")["total"] == 0
+          and admin.admin("search_approvals", user="no-such-requester")["total"] == 0, ap["total"])
+    # saving a finished session as a workflow, from its history
+    rid = hist["items"][0]["id"]
+    w = me2.admin("save_workflow_from_history", run_id=rid, name="city-form")
+    wf = me2.get_workflow(name="city-form")
+    r = me2.run_workflow(name="city-form")
+    check("F6 a closed session is saved as a draft workflow from its history, and the draft runs",
+          w["status"] == "draft" and wf["steps"][0]["value"] == "Jakarta" and wf["steps"][0].get("el") and r["status"] == "succeeded", (w, r.get("error")))
+    # deleting
+    other = hist_of = admin.admin("search_sessions", limit=3)["items"]
+    foreign = next(x["id"] for x in other if "filter-person" not in x["user"])
+    live = me2.open_session(url=DEMO + "/lab/forms.html")
+    open_id = next(x["id"] for x in me2.admin("search_sessions")["items"] if x["open"])
+    d = me2.admin("delete_runs", run_ids=[rid, foreign, open_id, r["run_id"]])
+    check("F7 a person deletes their own finished records with the screenshots; others' and open ones are kept",
+          d["deleted"] == 2 and set(d["kept"]) == {foreign, open_id} and raises(lambda: me2.get_run(run_id=rid))[0]
+          and me2.admin("search_sessions")["total"] == 1 and admin.get_run(run_id=foreign)["id"] == foreign
+          and raises(lambda: viewer.admin("delete_runs", run_ids=[foreign]), contains="403")[0], d)
+    me2.close_session(session_id=live["session_id"])
+    ok, msg = raises(lambda: me2.admin("delete_pages", page_ids=[s["page_id"]]), contains="403")
+    d = admin.admin("delete_pages", page_ids=[s["page_id"], "no.such/page"])
+    s3 = me2.open_session(url=DEMO + "/lab/forms.html")
+    check("F8 an admin can forget a page model; it is learned again on the next visit",
+          ok and d["deleted"] == 1 and 'textbox "City"' in s3["model"] and admin.admin("get_page", page_id=s["page_id"])["version"] == 1, (msg, d))
+    me2.close_session(session_id=s3["session_id"])
+    admin.admin("delete_workflow", name="city-form")
+    admin.admin("disable_user", user_id=made["id"])
+    _ = hist_of
+
+
 # ------------------------------------------------------------------ K. agent keys, owner approvals, per-user policy
 def test_agent_keys_and_owner_approval():
     made = op.admin("create_agent", name="订单助手")
@@ -774,7 +839,6 @@ def test_agent_keys_and_owner_approval():
           ok1 and "403" in m1 and ok2 and not any(a["id"] == aid for a in stranger.admin("search_approvals")["items"])
           and not any(x["session_id"] == sid for x in stranger.list_sessions()), (m1, m2))
     w = agent.wait_approval(approval_id=aid, timeout_s=1)
-    import threading
     got = {}
     th = threading.Thread(target=lambda: got.update(agent.wait_approval(approval_id=aid, timeout_s=30)))
     t0 = time.time()
@@ -793,6 +857,54 @@ def test_agent_keys_and_owner_approval():
     check("K7 the owner can take over their agent's session; the agent itself cannot",
           tk["ok"] and raises(lambda: agent.admin("remote_control", session_id=sid, op="scroll", y=10), contains="403")[0], tk)
     agent.close_session(session_id=sid)
+
+    # nobody has to tell the agent that the approval was given: the call that needed it waits and goes on
+    def decide_soon(approve, sess=None, run=None):
+        born = time.time() - 1
+
+        def go():
+            for _ in range(80):
+                time.sleep(0.25)
+                for a in op.admin("search_approvals", status="pending")["items"]:
+                    if a["created"] < born:
+                        continue        # left over from an earlier test
+                    if (sess and a["session_id"] == sess) or (run and a["run_id"] == run) or (not sess and not run):
+                        return op.admin("decide_approval", approval_id=a["id"], approve=approve)
+        th = threading.Thread(target=go)
+        th.start()
+        return th
+    s = agent.open_session(url=DEMO + "/lab/risk.html")
+    sid = s["session_id"]
+    th = decide_soon(True, sess=sid)
+    t0 = time.time()
+    r = agent.act(session_id=sid, steps=steps, wait_s=30)
+    th.join(25)
+    check("K11 act waits for the owner's decision and finishes in the same call once it is approved",
+          r["ok"] and r.get("approved") and [x["status"] for x in r["steps"]] == ["ok", "ok"] and time.time() - t0 < 15
+          and "订单已提交" in agent.read_text(session_id=sid)["text"], (r["status"], r["steps"]))
+    agent.close_session(session_id=sid)
+    s = agent.open_session(url=DEMO + "/lab/risk.html")
+    th = decide_soon(False, sess=s["session_id"])
+    r = agent.act(session_id=s["session_id"], steps=steps, wait_s=30)
+    th.join(25)
+    check("K12 a rejected approval ends the call as 'rejected' and nothing was submitted",
+          r["status"] == "rejected" and not r["ok"] and "订单已提交" not in agent.read_text(session_id=s["session_id"])["text"], r["status"])
+    agent.close_session(session_id=s["session_id"])
+    agent.save_workflow(name="place-order", steps=steps, start_url=DEMO + "/lab/risk.html")
+    th = decide_soon(True)
+    r = agent.run_workflow(name="place-order", wait_s=30)
+    th.join(25)
+    check("K13 a workflow run that needs approval goes on by itself when it is approved", r["status"] == "succeeded", (r["status"], r.get("error")))
+    q = agent.run_workflow(name="place-order", background=True)
+    th = decide_soon(True, run=q["run_id"])
+    th.join(25)
+    st = ""
+    for _ in range(40):
+        st = agent.get_run(run_id=q["run_id"])["status"]
+        if st in ("succeeded", "failed", "cancelled"):
+            break
+        time.sleep(0.25)
+    check("K14 so does a background run: approved in the console, finished without anyone calling resume_run", st == "succeeded", st)
 
     # each person decides what their own agents may do without asking
     pol = op.admin("set_approval_policy", mode="off")
@@ -976,7 +1088,7 @@ if __name__ == "__main__":
                test_approval_hardening, test_guard_redirects, test_network_policy_runtime, test_session_history,
                test_workflow_versions_and_runs, test_data_extraction,
                test_real_world_patterns, test_mobile_web_app, test_agent_keys_and_owner_approval, test_auto_explore,
-               test_stuck_run_is_repaired_by_the_agent):
+               test_stuck_run_is_repaired_by_the_agent, test_filters_visibility_and_deletion):
         print(f"--- {fn.__name__}")
         try:
             fn()

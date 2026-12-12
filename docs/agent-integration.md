@@ -110,8 +110,10 @@ d = wm.network_data(session_id=s["session_id"], index=3, path="data.flights")   
 
 ### Agent 遇到審批時
 
-`act` 或 `run_workflow` 返回 `needs_approval` 時，agent 把將要執行的操作告訴用戶，然後調用
-`wait_approval(approval_id, timeout_s)` 等結果（最長 300 秒，可以重複調用）。審批由這個 agent 的主人在 `/admin` 看截圖後決定；
+高風險步驟需要審批時，`act` 和 `run_workflow` 會在同一次調用裡等結果（默認 45 秒）：批准後直接往下執行，
+agent 通常感覺不到。超過等待時間仍返回 `needs_approval` 時，agent 用一句話告訴用戶有審批在等，然後調用
+`wait_approval(approval_id, timeout_s)`（最長 300 秒，可以重複調用）。**不要在聊天裡找用戶確認，後台的決定就是確認。**
+暫停的工作流運行在批准後由服務自己繼續，用 `get_run` 看結果即可。審批由這個 agent 的主人在 `/admin` 看截圖後決定；
 agent 用的是普通用戶 key 而不是 agent key 時，由管理員決定。結果是 `approved` 後，agent 再：
 - 會話模式：把剩餘步驟加上 `approval_id` 重新提交給 `act`；
 - 工作流模式：調用 `resume_run(run_id)`。

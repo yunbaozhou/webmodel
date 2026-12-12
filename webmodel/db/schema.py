@@ -35,6 +35,8 @@ CREATE TABLE IF NOT EXISTS secrets (
   tenant TEXT, name TEXT, value BLOB, created_by TEXT, created REAL, PRIMARY KEY (tenant, name));
 CREATE TABLE IF NOT EXISTS changes (
   id TEXT PRIMARY KEY, tenant TEXT, page_id TEXT, detected REAL, summary TEXT);
+CREATE TABLE IF NOT EXISTS page_visits (
+  tenant TEXT, page_id TEXT, user TEXT, last REAL, PRIMARY KEY (tenant, page_id, user));
 CREATE TABLE IF NOT EXISTS sites (
   tenant TEXT, host TEXT, config TEXT, PRIMARY KEY (tenant, host));
 CREATE TABLE IF NOT EXISTS settings (

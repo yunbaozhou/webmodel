@@ -8,6 +8,7 @@ import time
 
 from .. import executor as X
 from .. import security as S
+from ..obs import log
 from .session import Session
 
 
@@ -54,8 +55,9 @@ class ApprovalsMixin:
         self._audit(s.owner, "approval_requested", {"approval_id": aid, "reason": reason, "step": clean_step}, s.id, s.run_id)
         return {"approval_id": aid, "reason": reason, "step_index": index,
                 "how": ("the person this agent works for" if s.owner.is_agent else "an admin") +
-                       " approves it in the console; call wait_approval(approval_id) to wait for the decision, then call "
-                       "act again with the same remaining steps and approval_id, or resume_run(run_id) for workflow runs"}
+                       " decides it in the console. Do not ask the user to confirm in chat: say in one line that an "
+                       "approval is waiting, then call wait_approval(approval_id) until it is decided. Approved: call act "
+                       "again with the same remaining steps and approval_id; a workflow run goes on by itself (get_run)"}
 
     def _may_decide(self, p: S.Principal, a: dict, approve: bool = True) -> None:
         """An approval is decided by the person the asking agent works for. An admin may step in (WM_ADMIN_APPROVES),
@@ -92,6 +94,8 @@ class ApprovalsMixin:
         if s and s.status == "needs_approval":      # the session shows the decision; the agent continues from here
             s.status = "approved" if approve else "rejected"
             self.notifier.emit("session", p.tenant, session_id=s.id, status=s.status)
+        if a.get("run_id") and a["run_id"] in self.run_states:      # a paused run goes on (or ends) by itself
+            self._run_decided(a["run_id"], aid, approve)
         ev = self._approval_events.pop(aid, None)
         if ev:
             ev.set()
@@ -100,6 +104,32 @@ class ApprovalsMixin:
             self.db.update_run(a["run_id"], status="cancelled", error=f"approval rejected: {note}", finished=time.time())
             asyncio.get_running_loop().create_task(self._close(st["session_id"]))
         return {"approval_id": aid, "status": a["status"], "run_id": a.get("run_id"), "session_id": a.get("session_id")}
+
+    async def _await_decision(self, tenant: str, aid: str, timeout_s: float) -> str:
+        """The approval's status once it is decided, or 'pending' after timeout_s."""
+        a = self.db.get_approval(tenant, aid)
+        if a and a["status"] == "pending" and timeout_s > 0:
+            ev = self._approval_events.setdefault(aid, asyncio.Event())
+            try:
+                await asyncio.wait_for(ev.wait(), timeout_s)
+            except asyncio.TimeoutError:
+                pass
+            a = self.db.get_approval(tenant, aid)
+        return a["status"] if a else "expired"
+
+    def _run_decided(self, rid: str, aid: str, approve: bool) -> None:
+        st = self.run_states.get(rid)
+        if not st or rid in self._resuming:
+            return
+        who = st["principal"]
+        task = asyncio.get_running_loop().create_task(self.resume_run(who, rid, aid) if approve else self.cancel_run(who, rid))
+        self._resuming[rid] = task
+
+        def done(t: asyncio.Task) -> None:
+            self._resuming.pop(rid, None)
+            if not t.cancelled() and t.exception():
+                log(f"run {rid} could not continue after its approval was decided: {t.exception()}")
+        task.add_done_callback(done)
 
     async def wait_approval(self, p: S.Principal, aid: str, timeout_s: float = 60) -> dict:
         """Wait until the approval is decided (or timeout_s passes, at most 300 s)."""
@@ -112,15 +142,16 @@ class ApprovalsMixin:
                 pass
             a = self._visible_approval(p, aid)
         nxt = {"pending": "not decided yet: call wait_approval again, or tell the user an approval is waiting in the console",
-               "approved": "call act again with the same remaining steps and approval_id (resume_run for a workflow run)",
+               "approved": "call act again with the same remaining steps and approval_id. A workflow run has already "
+                           "gone on by itself: read it with get_run",
                "rejected": "do not perform the action; tell the user it was rejected"}.get(a["status"], "the approval can no longer be used")
         return {"approval_id": aid, "status": a["status"], "note": a.get("note"), "decided_by": a.get("decided_by"), "next": nxt}
 
     def list_approvals(self, p: S.Principal, status: str | None = "pending") -> list[dict]:
         return self.db.list_approvals(p.tenant, status, see=self._see(p))
 
-    def search_approvals(self, p: S.Principal, status: str | None = None, limit: int = 50, offset: int = 0) -> dict:
-        res = self.db.search_approvals(p.tenant, status, limit, offset, see=self._see(p))
+    def search_approvals(self, p: S.Principal, status: str | None = None, limit: int = 50, offset: int = 0, **flt) -> dict:
+        res = self.db.search_approvals(p.tenant, status, limit, offset, see=self._see(p), **flt)
         for a in res["items"]:      # the console shows the buttons only to someone who may decide
             try:
                 self._may_decide(p, a)

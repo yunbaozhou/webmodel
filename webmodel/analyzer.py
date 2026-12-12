@@ -179,6 +179,29 @@ PAGE_HOOK_JS = """(() => {
 })()"""
 
 
+def tolerate_late_events(browser) -> bool:
+    """Keep a late browser event from failing an unrelated call.
+
+    The driver disposes the request and response objects of a tab when the tab closes or navigates. An event that was
+    already on its way and names such an object can then not be delivered. The driver's answer to any event it cannot
+    deliver is to raise that error from the *next call anyone makes*, whatever the call is: an agent's step failed
+    because an exploration tab had just been redirected. Such an event concerns an object nobody holds any more, so it
+    is dropped here; every other listener error is passed on as before. Returns False if the driver has no such hook."""
+    try:
+        conn = browser._impl_obj._connection
+        passed_on = conn._on_event_listener_error
+    except AttributeError:
+        return False
+
+    def on_error(error: BaseException) -> None:
+        if "was not bound in the connection" in str(error):
+            return
+        passed_on(error)
+
+    conn._on_event_listener_error = on_error
+    return True
+
+
 async def prepare_context(ctx) -> None:
     """What every browser context needs before its first page loads."""
     await ctx.add_init_script(PAGE_HOOK_JS)

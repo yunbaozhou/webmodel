@@ -50,6 +50,7 @@ class DB(UsersMixin, PagesMixin, WorkflowsMixin, RunsMixin, ApprovalsMixin, Audi
                         c.execute(f"ALTER TABLE {table} ADD COLUMN owner TEXT")
                 c.execute("CREATE INDEX IF NOT EXISTS users_o ON users(owner)")
             self.conn.execute("PRAGMA user_version=2")
+        # 4.4: page_visits is new and created by the schema above; nothing to convert
 
     def q(self, sql: str, args: tuple = ()) -> list[sqlite3.Row]:
         with self._lock:

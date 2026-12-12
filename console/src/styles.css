@@ -302,3 +302,12 @@ a.stat:hover { background: var(--hover); border-radius: 10px; }
 @media (prefers-reduced-motion: reduce) {
   * { animation: none !important; transition: none !important; }
 }
+
+/* filters, site switch, grouped tables */
+.filters { gap: 8px; flex-wrap: wrap; }
+.filters select, .filters input { height: 30px; }
+.site-switch { height: 28px; max-width: 220px; font-size: 12px; margin-right: 4px; }
+tr.group td { background: var(--panel); border-top: 1px solid var(--line); font-size: 12px; padding-top: 6px; padding-bottom: 6px; }
+tr.group svg { vertical-align: -2px; color: var(--ink-3); }
+td input[type=checkbox], th input[type=checkbox] { width: 14px; height: 14px; margin: 0; }
+.filters select { max-width: 200px; }

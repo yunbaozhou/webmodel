@@ -20,10 +20,15 @@ class ApprovalsMixin:
         return (f" AND (owner=? OR user IN ({','.join('?' * len(labels)) or 'NULL'}))", [see.get("owner")] + labels)
 
     def search_approvals(self, tenant: str, status: str | None = None, limit: int = 50, offset: int = 0,
-                         see: dict | None = None) -> dict:
+                         see: dict | None = None, *, user=None, site=None, since=None, until=None) -> dict:
         where, args = "tenant=?", [tenant]
         vis, vargs = self._visible(see)
         where, args = where + vis, args + vargs
+        for cond, val in ((" AND user LIKE ?", user and f"%{user}%"), (" AND url LIKE ?", site and f"%{site}%"),
+                          (" AND created>=?", since), (" AND created<=?", until)):
+            if val:
+                where += cond
+                args.append(val)
         if status == "decided":
             where += " AND status!='pending'"
         elif status:

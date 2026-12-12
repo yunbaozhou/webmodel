@@ -37,6 +37,7 @@ class Engine(SessionsMixin, HistoryMixin, ActionsMixin, ApprovalsMixin, Accounts
         self.metrics = Metrics()
         self.notifier = Notifier()
         self.sessions: dict[str, Session] = {}
+        self._resuming: dict[str, asyncio.Task] = {}                     # run id -> it is going on after its approval
         self._run_opts: dict[str, dict] = {}                             # run id -> options of that run (on_stuck)
         self._policy_cache: dict[tuple[str, str], dict | None] = {}     # (tenant, account) -> approval policy
         self._exploring: dict[tuple[str, str], asyncio.Task] = {}        # (tenant, page id) -> background exploration
@@ -81,6 +82,8 @@ class Engine(SessionsMixin, HistoryMixin, ActionsMixin, ApprovalsMixin, Accounts
                 self.proxy = await EgressProxy(on_block=self._proxy_blocked).start()
             self._browser = await A.launch(self._pw, self.s.headless, self.proxy.url if self.proxy else None)
             self._browser.on("disconnected", lambda *_: warn("browser disconnected"))
+            if not A.tolerate_late_events(self._browser):
+                warn("this Playwright version has no hook for undeliverable events; a late event may fail an unrelated call")
             if not self._loops:
                 self._loops = [asyncio.create_task(self._reaper()), asyncio.create_task(self._retention())]
             log("browser started", headless=self.s.headless, data=str(self.s.data))

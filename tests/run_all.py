@@ -125,7 +125,7 @@ def main() -> int:
             env[var] = out.stdout.strip().splitlines()[-1].split()[-1]
         server = subprocess.Popen([PY, "-m", "webmodel", "serve", "--port", str(port)], cwd=str(ROOT),
                                   env=dict(env, WM_ALLOWED_HOSTS=f"127.0.0.1:{demo_port},127.0.0.1:{aux_port}",
-                                           WM_LOG_JSON="1", WM_ON_STUCK="fail"),   # runs fail at once unless a test asks to pause
+                                           WM_LOG_JSON="1", WM_ON_STUCK="fail", WM_APPROVAL_WAIT="0"),   # runs fail at once unless a test asks to pause
                                   stdout=open(logs / "server.log", "wb"), stderr=subprocess.STDOUT)
         for _ in range(120):
             if healthy(port) or server.poll() is not None:

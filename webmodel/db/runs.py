@@ -44,13 +44,49 @@ class RunsMixin:
             args += (status,)
         return [dict(r) for r in self.q(sql + " ORDER BY created DESC LIMIT ?", args + (limit,))]
 
-    def search_session_runs(self, tenant: str, users: list[str] | None, q: str | None, limit: int = 50, offset: int = 0) -> dict:
+    @staticmethod
+    def _filters(where: str, args: list, *, user=None, site=None, since=None, until=None, status=None) -> tuple[str, list]:
+        """The filters every list of runs shares: who, which site (host in the address), when, which status."""
+        if user:
+            where += " AND user LIKE ?"
+            args.append(f"%{user}%")
+        if site:
+            where += " AND ref LIKE ?"
+            args.append(f"%{site}%")
+        if since:
+            where += " AND created>=?"
+            args.append(since)
+        if until:
+            where += " AND created<=?"
+            args.append(until)
+        if status == "failed_steps":
+            where += " AND params LIKE '%\"failed\": %' AND params NOT LIKE '%\"failed\": 0%'"
+        elif status:
+            where += " AND status=?"
+            args.append(status)
+        return where, args
+
+    def delete_run(self, tenant: str, rid: str) -> bool:
+        self.x("DELETE FROM approvals WHERE tenant=? AND run_id=? AND status!='pending'", (tenant, rid))
+        return bool(self.x("DELETE FROM runs WHERE tenant=? AND id=?", (tenant, rid)))
+
+    def run_people(self, tenant: str, users: list[str] | None = None) -> list[str]:
+        """Who has runs or sessions on record (for the 'user' filter)."""
+        sql, args = "SELECT DISTINCT user FROM runs WHERE tenant=?", [tenant]
+        if users is not None:
+            sql += f" AND user IN ({','.join('?' * len(users)) or 'NULL'})"
+            args += list(users)
+        return sorted(r["user"] for r in self.q(sql, tuple(args)) if r["user"])
+
+    def search_session_runs(self, tenant: str, users: list[str] | None, q: str | None, limit: int = 50, offset: int = 0,
+                            **flt) -> dict:
         """History of ad-hoc sessions (run records of kind 'session'); users=None lists every user's,
-        otherwise only those of the given requester labels."""
+        otherwise only those of the given requester labels. flt: user, site, since, until, status."""
         where, args = "tenant=? AND kind='session'", [tenant]
         if users is not None:
             where += f" AND user IN ({','.join('?' * len(users)) or 'NULL'})"
             args += list(users)
+        where, args = self._filters(where, args, **flt)
         if q:
             where += " AND (ref LIKE ? OR user LIKE ? OR id LIKE ?)"
             args += [f"%{q}%"] * 3
@@ -68,11 +104,16 @@ class RunsMixin:
         return {"total": total, "items": items}
 
     def search_runs(self, tenant: str, status: str | None = None, q: str | None = None, limit: int = 50,
-                    offset: int = 0) -> dict:
+                    offset: int = 0, *, user=None, since=None, until=None, kind=None, workflows: list[str] | None = None) -> dict:
+        """kind: workflow | schedule. workflows: only runs of these workflows (the workflows of one site)."""
         where, args = "tenant=? AND kind!='session'", [tenant]     # workflow runs; session history has its own list
-        if status:
-            where += " AND status=?"
-            args.append(status)
+        where, args = self._filters(where, args, user=user, since=since, until=until, status=status)
+        if kind:
+            where += " AND kind=?"
+            args.append(kind)
+        if workflows is not None:
+            where += " AND (" + (" OR ".join("ref LIKE ?" for _ in workflows) or "0") + ")"
+            args += [f"{w}@v%" for w in workflows]
         if q:
             where += " AND (ref LIKE ? OR user LIKE ? OR id LIKE ? OR error LIKE ?)"
             args += [f"%{q}%"] * 4
