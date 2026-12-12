@@ -195,6 +195,8 @@ agent 用 `extract_data` 或 `network_data` 取數時帶上 `save_as`，結果�
 
 ## 我的 agent
 
+![我的 agent](images/console-agents.png)
+
 每個人在這裡管理自己的 agent，並決定它們可以不經審批做什麼。
 
 - **agent 的 key**：給每個 agent 建一把。agent 用它替你操作網頁；它的會話、歷史和審批都歸到你名下。

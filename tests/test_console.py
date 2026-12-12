@@ -160,6 +160,7 @@ def main():
         line = next(l for l in op.observe(session_id=sid)["model"].splitlines() if '"关键词"' in l)
         check("C11b after a click on the picture the keyboard types into the page: no text box in between",
               "显示器abc" in line and page.locator(".live.keys").count() == 1 and page.locator("[data-live] form input").count() == 1, line)
+        shot(page, "05-session-live")
         img.hover()
         page.mouse.wheel(0, 300)
         page.locator("[data-live] .live-bar .btn").last.click()
@@ -167,7 +168,7 @@ def main():
         big = page.locator(".live img").bounding_box()
         check("C11c the picture can be scrolled with the wheel and opened full-screen",
               page.evaluate("() => !!document.fullscreenElement || !!document.querySelector('.live.full')") and big["width"] > bb["width"], big)
-        shot(page, "05-session-live")
+        shot(page, "05b-session-full")
         page.evaluate("() => document.fullscreenElement && document.exitFullscreen()")
         page.locator("[data-live] .live-bar .btn").last.click() if page.locator(".live.full").count() else None
         op.close_session(session_id=sid)
