@@ -759,7 +759,9 @@ def test_service_settings():
            raises(lambda: op.admin("get_settings"), contains="403")]
     check("G2 unknown settings, values out of range and non-admins are refused", all(ok for ok, _ in bad), bad)
     before = item["max_sessions_per_user"]["value"]
-    now = admin.admin("set_settings", values={"max_sessions_per_user": 1, "auto_explore": False})
+    who = op._req("GET", "/v1/me")["user"]
+    held = len([x for x in op.list_sessions() if x["owner"] == who])        # a session an earlier check may still hold
+    now = admin.admin("set_settings", values={"max_sessions_per_user": held + 1, "auto_explore": False})
     a = op.open_session(url=DEMO + "/lab/forms.html")
     ok, msg = raises(lambda: op.open_session(url=DEMO + "/lab/forms.html"))
     check("G3 a changed setting is in force for the next request, without a restart",
