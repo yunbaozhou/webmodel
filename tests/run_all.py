@@ -72,6 +72,21 @@ def kill(p):
         p.kill()
 
 
+def show_server_errors(log: Path, blocks: int = 3, lines: int = 45) -> None:
+    """When a stage fails, the reason is often an exception inside the service: print the last few tracebacks from its
+    log, so that a failure on a machine nobody can log in to (CI) can be understood from the job output."""
+    try:
+        text = log.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return
+    starts = [i for i, line in enumerate(text) if "Traceback (most recent call last)" in line][-blocks:]
+    if not starts:
+        say("(no exception in the service log)")
+    for i in starts:
+        say(f"-- service log, line {i + 1}:")
+        say("\n".join(text[max(0, i - 2): i + lines]))
+
+
 def main() -> int:
     global _report
     ap = argparse.ArgumentParser()
@@ -126,6 +141,7 @@ def main() -> int:
             rc = run(cmd, tenv)
             if rc:
                 say(f"== FAILED: {title} (exit code {rc})")
+                show_server_errors(logs / "server.log")
                 return rc
         say("== all stages passed")
         return 0

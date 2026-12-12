@@ -20,6 +20,7 @@ import os
 import re
 import sys
 import time as _time
+import weakref
 from collections import Counter
 from pathlib import Path
 from typing import Any
@@ -462,6 +463,39 @@ def _trigger_kind(el: dict[str, Any]) -> tuple:
     return (el.get("role"), re.sub(r"\d+", "#", str(el.get("name") or el.get("text") or ""))[:60])
 
 
+# Tabs the service opens for its own work (exploring) inside a browser context that belongs to an agent's session.
+# The session must not mistake them for the agent's page: their requests, dialogs and navigations are not the agent's.
+_aux_pages: "weakref.WeakSet[Any]" = weakref.WeakSet()
+_aux_pending: dict[int, int] = {}
+
+
+async def aux_page(context):
+    """Open a tab for the service's own use in `context`."""
+    k = id(context)
+    _aux_pending[k] = _aux_pending.get(k, 0) + 1        # the context's "page" event fires before new_page() returns
+    try:
+        page = await context.new_page()
+    finally:
+        _aux_pending[k] -= 1
+        if not _aux_pending[k]:
+            del _aux_pending[k]
+    _aux_pages.add(page)
+    return page
+
+
+def is_aux(page, context=None) -> bool:
+    """True for a tab opened with aux_page() (context: also while such a tab is being created in it)."""
+    try:
+        if page in _aux_pages:
+            return True
+        if context is not None and _aux_pending.get(id(context)):
+            _aux_pages.add(page)
+            return True
+    except TypeError:
+        pass
+    return False
+
+
 def untried_triggers(kb: dict[str, Any]) -> list[str]:
     """Elements of the page's first state that can reveal more of it and have not been tried yet
     (one per kind, see _trigger_kind)."""
@@ -480,13 +514,14 @@ def untried_triggers(kb: dict[str, Any]) -> list[str]:
 
 
 async def explore(context, url: str, kb: dict[str, Any], max_triggers: int = 40, log=print, *,
-                  budget_s: float = 60.0, workers: int = 3) -> dict[str, Any]:
+                  budget_s: float = 60.0, workers: int = 3, busy=None) -> dict[str, Any]:
     """Click the safe triggers of the page's first state and record what each one reveals.
 
     Fast by construction: several tabs work through the triggers at once; a tab loads the page again only when the
     previous trigger left it somewhere else (after Escape, or a second click on a toggle, the page is usually back);
     a trigger is tried once ever (kb['explored_triggers']), so exploring again after the page changed only looks at
     what is new. Stops starting new triggers after budget_s; the rest stays for the next call.
+    busy(): when given and true, no new trigger is started (the agent is in the middle of a step: its work goes first).
     Never changes server data: every non-GET request is aborted."""
     t0 = _time.monotonic()
     queue = untried_triggers(kb)[:max_triggers]
@@ -512,12 +547,15 @@ async def explore(context, url: str, kb: dict[str, Any], max_triggers: int = 40,
             return ""
 
     async def worker():
-        page = await context.new_page()
+        page = await aux_page(context)
         page.on("dialog", lambda d: asyncio.ensure_future(d.dismiss()))
         await page.route("**/*", no_writes)
         dirty, home = True, ""
         try:
             while queue and _time.monotonic() - t0 < budget_s:
+                if busy is not None and busy():
+                    await asyncio.sleep(0.05)
+                    continue
                 eid = queue.pop(0)
                 el = kb["elements"].get(eid)
                 if not el:

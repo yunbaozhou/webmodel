@@ -48,6 +48,7 @@
   <div id="step1"><label>工单标题 <input id="title"></label> <button id="next">下一步</button></div>
   <div id="step2" hidden><label>处理人 <input id="owner"></label> <label>截止日期 <input id="due" type="date"></label> <button id="save">保存工单</button></div>
 </fieldset>
+<button id="stats">刷新统计</button>
 <button id="danger">删除全部</button>
 <p id="out"></p>
 <script>
@@ -69,6 +70,8 @@
     const r = await fetch('flights.json', {method: 'POST', body: $('title').value}).catch(() => null);
     if (r) { $('step1').hidden = true; $('step2').hidden = false; }
   });
+  // looks harmless, but writes: exploration clicks it and its request must be stopped
+  $('stats').addEventListener('click', () => { fetch('flights.json?stats', {method: 'POST', body: '{}'}).catch(() => null); });
   $('danger').addEventListener('click', () => { localStorage.setItem('danger', 1 + +(localStorage.getItem('danger') || 0)); say(); });
 </script>
 </body>

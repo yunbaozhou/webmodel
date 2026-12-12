@@ -44,6 +44,7 @@ class Session:
     hist_n: int = 0                                   # last step number handed out
     log: list[dict] = field(default_factory=list)
     last_trigger: tuple | None = None                  # (page id, element id) of the click that just ran on this page
+    explore_now: bool = False                          # someone is waiting for this page's exploration to finish
     internal: bool = False                             # opened by the service itself (a workflow run), not by an agent
     waited_empty: set = field(default_factory=set)    # addresses where we already waited for a late render
     net_bytes: int = 0

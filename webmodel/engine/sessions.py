@@ -36,7 +36,7 @@ class SessionsMixin:
 
         def on_request(req):
             sess = holder.get("s")
-            if sess is not None and req.method not in ("GET", "HEAD", "OPTIONS"):
+            if sess is not None and req.method not in ("GET", "HEAD", "OPTIONS") and not self._aux_request(req):
                 u = urlsplit(req.url)
                 sess.writes = (sess.writes + [f"{req.method} {u.scheme}://{u.netloc}{u.path}"[:200]])[-12:]
         ctx.on("request", on_request)
@@ -44,12 +44,22 @@ class SessionsMixin:
             ctx.on("response", lambda r: asyncio.ensure_future(self._capture(holder, r)))
         return ctx, holder
 
+    @staticmethod
+    def _aux_request(req) -> bool:
+        """A request made by a tab the service opened for exploring, not by the agent's page."""
+        try:
+            return A.is_aux(req.frame.page)
+        except Exception:  # noqa: BLE001  (service workers and closed pages have no frame)
+            return False
+
     async def _capture(self, holder: dict, resp):
         """Keep the recent JSON answers of the page's own API calls: usually the cleanest source of its data."""
         sess = holder.get("s")
         try:
             req = resp.request
             if sess is None or req.resource_type not in ("xhr", "fetch") or not (200 <= resp.status < 300):
+                return
+            if self._aux_request(req):
                 return
             if "json" not in (resp.headers.get("content-type") or "").lower():
                 return
@@ -122,7 +132,7 @@ class SessionsMixin:
             self.db.update_run(s.hist_id, status="running", started=time.time())
         holder["s"] = s
         self._wire_page(s, page)
-        ctx.on("page", lambda pg: self._wire_page(s, pg))
+        ctx.on("page", lambda pg: None if A.is_aux(pg, ctx) else self._wire_page(s, pg))
         if self.s.trace_mode != "off":
             try:
                 await ctx.tracing.start(screenshots=True, snapshots=True)
@@ -264,14 +274,15 @@ class SessionsMixin:
             return
         if s.status != "active" or not A.untried_triggers(kb):
             return
-        task = asyncio.get_running_loop().create_task(self._explore(s.context, s.page.url, kb, s.owner.tenant, self.s.explore_budget_s, 2))
+        task = asyncio.get_running_loop().create_task(self._explore(s.context, s.page.url, kb, s.owner.tenant, self.s.explore_budget_s, 2,
+                                                                       busy=lambda: s.lock.locked() and not s.explore_now))
         self._exploring[key] = task
         task.add_done_callback(lambda _t: self._exploring.pop(key, None))
 
-    async def _explore(self, ctx, url: str, kb: dict, tenant: str, budget_s: float, workers: int = 3) -> dict:
+    async def _explore(self, ctx, url: str, kb: dict, tenant: str, budget_s: float, workers: int = 3, busy=None) -> dict:
         try:
             st = await A.explore(ctx, url, kb, log=lambda *a: log("explore: " + " ".join(map(str, a))), budget_s=budget_s,
-                                 workers=workers)
+                                 workers=workers, busy=busy)
         except Exception as e:  # noqa: BLE001      (the session may have been closed under it)
             log(f"exploring {kb['page_id']} stopped: {str(e).splitlines()[0][:120]}")
             st = {"tried": 0, "states": 0, "left": len(A.untried_triggers(kb)), "ms": 0}
@@ -284,11 +295,15 @@ class SessionsMixin:
 
     async def _explore_now(self, s: Session, kb: dict) -> None:
         """Explore and wait for it (observe(explore=true), analyze): joins a background exploration that is under way."""
-        task = self._exploring.get((s.owner.tenant, kb["page_id"]))
-        if task:
-            await asyncio.wait([task])
-        if A.untried_triggers(kb):
-            await self._explore(s.context, s.page.url, kb, s.owner.tenant, 60)
+        s.explore_now = True         # the caller holds the session and is waiting for this: do not yield to it
+        try:
+            task = self._exploring.get((s.owner.tenant, kb["page_id"]))
+            if task:
+                await asyncio.wait([task])
+            if A.untried_triggers(kb):
+                await self._explore(s.context, s.page.url, kb, s.owner.tenant, 60)
+        finally:
+            s.explore_now = False
 
     async def _settle(self, s: Session, max_ms: int = 3000) -> None:
         """Let the page come to rest after a step or a navigation. A workflow run replays known steps and each

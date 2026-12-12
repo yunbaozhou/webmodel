@@ -660,6 +660,7 @@ def test_auto_explore():
     t0 = time.time()
     s = op.open_session(url=url)
     sid, pid, opened = s["session_id"], s["page_id"], time.time() - t0
+    idle = op.act(session_id=sid, steps=[{"action": "wait", "value": 1500}])     # the agent works while the page is explored
     check("X1 opening a page for the first time does not wait for its exploration",
           opened < 4 and '"客户名称"' in s["model"] and "纳税人识别号" not in s["model"], (round(opened, 2), s["model"][-300:]))
     page = {}
@@ -674,8 +675,10 @@ def test_auto_explore():
           page.get("explored") and {"纳税人识别号", "开户银行", "信用额度", "重点客户", "联系人姓名", "制造业"} <= names, sorted(n for n in names if n))
     check("X3 it is quick: all triggers of the page within 8 s of opening it", took < 8, round(took, 2))
     txt = op.read_text(session_id=sid)["text"]
-    check("X4 exploring never clicks a destructive control and never sends a write",
-          "danger=0" in txt and "处理人" not in names and page.get("explore_blocked_writes") in (None, []), (txt[-60:], page.get("explore_blocked_writes")))
+    stopped = page.get("explore_blocked_writes") or []
+    check("X4 exploring never clicks a destructive control; a write it triggers is stopped and is not booked on the agent's step",
+          "danger=0" in txt and "处理人" not in names and stopped and all("stats" in w for w in stopped)
+          and idle["ok"] and "requests" not in idle["steps"][0], (txt[-60:], stopped, idle["steps"]))
     m = op.observe(session_id=sid)["model"]
     r = op.act(session_id=sid, steps=[{"action": "fill", "target": "纳税人识别号", "value": "91310000X"}])
     check("X5 the agent's next call lists the hidden controls and can use one directly (the tab is clicked for it)",
