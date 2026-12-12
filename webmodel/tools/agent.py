@@ -172,9 +172,25 @@ async def run_workflow(
     background: Annotated[bool, Field(description="return a run_id immediately; poll get_run")] = False,
     keep_session: bool = False,
     login_state: Optional[str] = None,
+    on_stuck: Annotated[Optional[Literal["pause", "fail"]], Field(description="when a step fails: 'pause' (default) keeps "
+                        "the browser there and returns needs_agent so you can fix the step with continue_run; 'fail' ends the run")] = None,
 ) -> dict:
-    """Run a workflow deterministically (no LLM). status: succeeded | failed | needs_approval | needs_human."""
-    return await engine().run_workflow(me(), name, params, version, background, keep_session, login_state)
+    """Run a workflow deterministically (no LLM). status: succeeded | failed | needs_approval | needs_human | needs_agent.
+    needs_agent: a step did not fit the page (the result has `stuck`, `now` and `how`): decide and call continue_run."""
+    return await engine().run_workflow(me(), name, params, version, background, keep_session, login_state, on_stuck=on_stuck)
+
+
+async def continue_run(
+    run_id: str,
+    action: Literal["retry", "replace", "skip", "resume"],
+    step: Annotated[Optional[dict[str, Any]], Field(description="retry: the corrected step")] = None,
+    steps: Annotated[Optional[list[dict[str, Any]]], Field(description="replace: steps to run instead of the stuck one")] = None,
+    resume_at: Annotated[Optional[int], Field(description="resume: step number to go on with (default: the one after the stuck step)")] = None,
+) -> dict:
+    """Carry on a run that returned needs_agent. retry: run `step` in place of the stuck step. replace: run `steps`
+    in place of it. skip: leave it out. resume: you did what was needed yourself with act(session_id); go on after it.
+    If the run then succeeds, the script as you changed it is saved as a new draft (result `improved`)."""
+    return await engine().continue_run(me(), run_id, action, step, _steps(steps) or None, resume_at)
 
 
 async def get_run(run_id: str) -> dict:

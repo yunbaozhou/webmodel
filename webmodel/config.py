@@ -60,6 +60,10 @@ class Settings:
     heal_mode: str = field(default_factory=lambda: os.environ.get("WM_HEAL_MODE", "safe"))  # auto|safe|off
     dialog_policy: str = field(default_factory=lambda: os.environ.get("WM_DIALOG_POLICY", "dismiss"))  # dismiss|accept
     # 1: an admin may also decide approvals addressed to another user (cover for absence). 0: only the owner decides.
+    # A workflow step that fails: 'pause' hands the run to the agent (it can correct the step and go on; the corrected
+    # script becomes a new draft), 'fail' ends the run. A paused run nobody continues fails after agent_wait_s.
+    on_stuck: str = field(default_factory=lambda: os.environ.get("WM_ON_STUCK", "pause").lower())
+    agent_wait_s: int = field(default_factory=lambda: _i("WM_AGENT_WAIT", 600))
     admin_approves: bool = field(default_factory=lambda: _b("WM_ADMIN_APPROVES", True))
     approval_ttl_s: int = field(default_factory=lambda: _i("WM_APPROVAL_TTL", 3600))
     approval_bind: str = field(default_factory=lambda: os.environ.get("WM_APPROVAL_BIND", "form").lower())  # form|off

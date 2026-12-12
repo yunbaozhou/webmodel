@@ -37,6 +37,7 @@ class Engine(SessionsMixin, HistoryMixin, ActionsMixin, ApprovalsMixin, Accounts
         self.metrics = Metrics()
         self.notifier = Notifier()
         self.sessions: dict[str, Session] = {}
+        self._run_opts: dict[str, dict] = {}                             # run id -> options of that run (on_stuck)
         self._policy_cache: dict[tuple[str, str], dict | None] = {}     # (tenant, account) -> approval policy
         self._exploring: dict[tuple[str, str], asyncio.Task] = {}        # (tenant, page id) -> background exploration
         self._approval_events: dict[str, asyncio.Event] = {}            # approval id -> set when it is decided
@@ -118,6 +119,17 @@ class Engine(SessionsMixin, HistoryMixin, ActionsMixin, ApprovalsMixin, Accounts
         while True:
             await asyncio.sleep(30)
             now = time.time()
+            for rid, st in list(self.run_states.items()):      # a stuck run nobody came for
+                s = self.sessions.get(st["session_id"])
+                if st.get("since") and now - st["since"] > self.s.agent_wait_s and not (s and s.lock.locked()):
+                    self.run_states.pop(rid, None)
+                    self._run_opts.pop(rid, None)
+                    self.db.update_run(rid, status="failed", finished=now,
+                                       error=f"stopped at a step that did not fit the page; no agent continued it within {self.s.agent_wait_s} s")
+                    self.notifier.notify("run_failed", tenant=st["principal"].tenant, run_id=rid, workflow=st["workflow"]["name"],
+                                         error="stuck at a step; nobody continued the run")
+                    if s:
+                        await self._close(s.id)
             for sid, s in list(self.sessions.items()):
                 limit = self.s.idle_timeout * (4 if s.status != "active" else 1)  # paused runs get longer
                 if now - s.last_used > limit and not s.lock.locked():

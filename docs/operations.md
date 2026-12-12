@@ -58,6 +58,8 @@ WM_ALLOWED_HOSTS=erp.mycorp.com,oa.mycorp.com webmodel serve --host 0.0.0.0 --po
 | `WM_AUTO_EXPLORE` | 1 | agent 第一次打開頁面時在後台探索它（見 agent-integration.md）。`0` 關閉 |
 | `WM_EXPLORE_BUDGET` | 25 | 一次後台探索最多用多少秒；沒試完的下次打開頁面時繼續 |
 | `WM_FAST_SETTLE_MS` | 60 | 步驟之間，頁面沒有任何動靜時只等這麼久（毫秒）；頁面在變化或有請求在途時仍等到它安靜下來。`0` 表示總是等滿 |
+| `WM_ON_STUCK` | pause | 工作流某一步失敗時：`pause` 暫停並交給 agent（`continue_run`），`fail` 直接記為失敗 |
+| `WM_AGENT_WAIT` | 600 | 卡住的運行等 agent 多少秒，超過記為失敗 |
 | `WM_ADMIN_APPROVES` | 1 | 管理員可以代批發給別人的審批；`0` 只有 agent 的主人能批 |
 | `WM_APPROVAL_MODE` | risky | 沒有自己設過審批策略的用戶的默認值。 `off`：不審批；`risky`：刪除、支付、提交、審批、發送等需要審批；`writes`：所有提交類點擊都需要審批 |
 | `WM_RISKY_WORDS` | 空 | 追加高風險關鍵詞（正則片段），如 `结算\|核销` |

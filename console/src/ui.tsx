@@ -81,14 +81,14 @@ const STATE: Record<string, [string, any]> = {
   succeeded: ["good", CheckCircle2], ok: ["good", CheckCircle2], approved: ["good", CheckCircle2], published: ["good", CheckCircle2],
   active: ["good", CheckCircle2], changed: ["warning", AlertTriangle],
   failed: ["critical", XCircle], error: ["critical", XCircle], rejected: ["critical", XCircle], missed: ["serious", AlertTriangle],
-  needs_approval: ["warning", Clock], pending: ["warning", Clock], queued: ["neutral", CircleDashed], needs_human: ["warning", Hand],
+  needs_approval: ["warning", Clock], pending: ["warning", Clock], queued: ["neutral", CircleDashed], needs_human: ["warning", Hand], needs_agent: ["warning", Hand],
   running: ["accent", Loader2], draft: ["neutral", PencilLine], cancelled: ["neutral", Ban], expired: ["neutral", MinusCircle],
   used: ["neutral", Check], disabled: ["neutral", Ban], skipped: ["neutral", MinusCircle], superseded: ["neutral", MinusCircle],
   closed: ["neutral", Check],
 };
 const STATE_WORD: Record<string, string> = {
   closed: "已結束", succeeded: "成功", ok: "正常", approved: "已批准", published: "已發布", active: "進行中", changed: "有變更", failed: "失敗", error: "出錯",
-  rejected: "已拒絕", missed: "已錯過", needs_approval: "待審批", pending: "待審批", queued: "排隊中", needs_human: "待人工處理",
+  rejected: "已拒絕", missed: "已錯過", needs_approval: "待審批", pending: "待審批", queued: "排隊中", needs_human: "待人工處理", needs_agent: "等 agent 處理",
   running: "運行中", draft: "草稿", cancelled: "已取消", expired: "已過期", used: "已使用", disabled: "已停用", skipped: "已跳過",
   superseded: "已被取代",
 };

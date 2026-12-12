@@ -698,6 +698,51 @@ def test_auto_explore():
     op.close_session(session_id=s2["session_id"])
 
 
+# ------------------------------------------------------------------ W. a run that gets stuck is handed to the agent
+def test_stuck_run_is_repaired_by_the_agent():
+    url = DEMO + "/lab/risk.html"
+    script = [{"action": "fill", "target": "关键词", "value": "{{kw}}"},
+              {"action": "click", "target": "搜索", "expect": {"text": "搜索："}},
+              {"action": "assert_text", "value": "双早", "timeout_ms": 1500},          # the page says something else by now
+              {"action": "extract_text", "target": "out", "as": "result"}]
+    v1 = op.save_workflow(name="hotel", steps=script, start_url=url)["version"]
+    r = op.run_workflow(name="hotel", params={"kw": "大床房"}, on_stuck="fail")
+    check("W1 without the option a failing step ends the run, as before", r["status"] == "failed" and "session_id" not in r, r.get("error"))
+    r = op.run_workflow(name="hotel", params={"kw": "大床房"}, on_stuck="pause")
+    rid, sid = r["run_id"], r.get("session_id")
+    check("W2 a step that does not fit the page pauses the run for the agent: which step, why, and the page as it is",
+          r["status"] == "needs_agent" and r["stuck"]["step_index"] == 3 and r["stuck"]["step"]["value"] == "双早"
+          and "搜索：大床房" in r["now"]["model"] and sid and op.get_run(run_id=rid)["status"] == "needs_agent", {k: r.get(k) for k in ("status", "stuck")})
+    ok, msg = raises(lambda: op.resume_run(run_id=rid))
+    check("W3 the paused run keeps its browser; the agent can look at it", ok and "continue_run" in msg
+          and "搜索：大床房" in op.read_text(session_id=sid)["text"], msg)
+    r = op.continue_run(run_id=rid, action="retry", step={"action": "assert_text", "value": "搜索：大床房", "timeout_ms": 1500})
+    imp = r.get("improved") or {}
+    check("W4 the agent corrects the step and the run goes on to the end",
+          r["status"] == "succeeded" and "大床房" in str(r["outputs"].get("result")) and len(r["steps"]) >= 4, r.get("steps"))
+    wf = op.get_workflow(name="hotel")
+    check("W5 the corrected script is saved as a new draft, with its parameter kept, and the run says what changed",
+          imp.get("draft_version") == v1 + 1 and wf["version"] == v1 + 1 and wf["steps"][2]["value"] == "搜索：大床房"
+          and wf["steps"][0]["value"] == "{{kw}}" and wf["params"] == ["kw"] and imp["changes"][0]["at_step"] == 3, (imp, wf["steps"][2]))
+    r = op.run_workflow(name="hotel", params={"kw": "双床房"}, on_stuck="pause")
+    check("W6 a correction that only fits one value stops again where the next value differs", r["status"] == "needs_agent"
+          and r["stuck"]["step_index"] == 3, r.get("stuck"))
+    # this time the agent does what is needed itself, in the run's session, and lets the script go on after it
+    a = op.act(session_id=r["session_id"], steps=[{"action": "assert_text", "value": "搜索：", "timeout_ms": 1500}])
+    r2 = op.continue_run(run_id=r["run_id"], action="resume")
+    wf = op.get_workflow(name="hotel")
+    check("W7 what the agent did by hand takes the stuck step's place in the next draft, which then runs straight through",
+          a["ok"] and r2["status"] == "succeeded" and r2["improved"]["draft_version"] == v1 + 2 and wf["steps"][2]["value"] == "搜索："
+          and op.run_workflow(name="hotel", params={"kw": "套房"}, on_stuck="pause")["status"] == "succeeded", (r2.get("improved"), wf["steps"][2]))
+    r = op.run_workflow(name="hotel", version=v1, params={"kw": "x"}, on_stuck="pause")
+    r3 = op.continue_run(run_id=r["run_id"], action="skip")
+    c = op.run_workflow(name="hotel", version=v1, params={"kw": "x"}, on_stuck="pause")
+    op.cancel_run(run_id=c["run_id"])
+    check("W8 the stuck step can be skipped, or the run given up",
+          r3["status"] == "succeeded" and len(op.get_workflow(name="hotel")["steps"]) == 3
+          and op.get_run(run_id=c["run_id"])["status"] == "cancelled", (r3.get("status"), op.get_run(run_id=c["run_id"])["status"]))
+
+
 # ------------------------------------------------------------------ K. agent keys, owner approvals, per-user policy
 def test_agent_keys_and_owner_approval():
     made = op.admin("create_agent", name="订单助手")
@@ -930,7 +975,8 @@ if __name__ == "__main__":
                test_captcha_and_takeover, test_injection, test_heal_and_relogin, test_schedules_and_admin,
                test_approval_hardening, test_guard_redirects, test_network_policy_runtime, test_session_history,
                test_workflow_versions_and_runs, test_data_extraction,
-               test_real_world_patterns, test_mobile_web_app, test_agent_keys_and_owner_approval, test_auto_explore):
+               test_real_world_patterns, test_mobile_web_app, test_agent_keys_and_owner_approval, test_auto_explore,
+               test_stuck_run_is_repaired_by_the_agent):
         print(f"--- {fn.__name__}")
         try:
             fn()

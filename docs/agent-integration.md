@@ -121,6 +121,22 @@ agent 用的是普通用戶 key 而不是 agent key 時，由管理員決定。�
 什麼操作需要審批由 agent 的主人決定（管理台「我的 agent → 我的審批策略」），agent 可以用 `get_approval_policy` 讀到。
 主人選了「全部放行」時，`act` 不會再返回 `needs_approval`。
 
+### 腳本和頁面對不上時
+
+`run_workflow` 返回 `needs_agent` 表示某一步和頁面對不上（頁面改了文字、多了一步、少了一個按鈕）。瀏覽器還停在那裡，
+返回內容裡有 `stuck`（第幾步、原因、原本要做什麼）、`now`（當前頁面模型）和 `session_id`。agent 判斷後調用
+`continue_run(run_id, action)`：
+
+| action | 用法 |
+|---|---|
+| `retry` | 傳改正後的 `step`，替換卡住的那一步後繼續 |
+| `replace` | 傳 `steps`，用這幾步替換它 |
+| `skip` | 去掉這一步 |
+| `resume` | 先用 `act(session_id)` 自己把這一段做完，再調用；可用 `resume_at` 指定從第幾步繼續 |
+
+放棄就調 `cancel_run`。運行最終成功時，改過的腳本自動存為工作流的新草稿（結果裡的 `improved`），管理員發佈後下次就不再卡。
+改正時盡量寫對每次運行都成立的內容，不要寫只對這次參數成立的文字。10 分鐘沒有人接手，這次運行記為失敗。
+
 ### 給 agent 用哪把 key
 
 在管理台「我的 agent」裡給每個 agent 建一把 agent key。它能做 operator 能做的操作，但不能審批、不能接管會話、不能改審批策略；
